@@ -52,41 +52,126 @@ cmd_is_db() { [[ "$1" =~ ^[[:space:]]*db:[[:space:]]* ]]; }
 cmd_strip() { local c="$1"; c="${c#"${c%%[![:space:]]*}"}"; echo "${c#db:}" | sed 's/^[[:space:]]*//'; }
 
 # ── Argument parsing ──────────────────────────────────────────────────────────
+# Short form, on stderr: printed when the invocation is wrong (no project, bad
+# option). `--help` prints the full reference below instead.
 usage() {
   cat >&2 <<EOF
 Usage: $0 <project> [options]
-       $0 --update            update this script from the Sebyone repository
-       $0 --list              list the configured projects
+       $0 --update | --list | --help | --version
   loads config from: $CONF_DIR/<project>.dep (bare) or .ddep (docker)
-
-  Common options
-    --no-db         code-only update: skip the DB-touching commands
-                    (the 'db:'-tagged entries of POST_INSTALL / POST_UP)
-    --no-git        deploy the code already on disk, without fetching
-    --rollback      redeploy the previous successful commit (see --history)
-    --no-rollback   on failure leave the tree as-is instead of rolling back
-    --history       show the recorded deploy history of the project
-    --dry-run       print the steps without changing anything
-  Bare mode only
-    (no extra options — steps are driven by the .dep)
-  Docker mode only
-    --no-build      restart the containers without rebuilding the image
+  options: --no-db --no-git --no-build --rollback --no-rollback --history --dry-run
+           (run '$0 --help' for the full description)
 EOF
   list_projects
 }
 
-list_projects() {
-  local found="no" f
+# Full help, on stdout so it can be piped to less/grep.
+show_help() {
+  cat <<EOF
+deployer.sh v$DEPLOYER_VERSION — Sebyone S.r.l.
+
+  Parametric deploy tool: one script, many projects, two runtimes. Each project
+  is described by a configuration file, and its extension picks the mode:
+    <project>.dep    bare    app provisioned on the server (nginx + PHP-FPM / systemd)
+    <project>.ddep   docker  app in containers (Docker Compose)
+
+  Author   : Paolo Lo Giacco <p.logacco@sebyone.it>
+  Company  : Sebyone S.r.l. — https://sebyone.it
+  License  : proprietary — © 2026 Sebyone S.r.l. All rights reserved.
+  Source   : https://github.com/sebyone/devops-deployer
+
+USAGE
+  $0 <project> [options]        deploy a project
+  $0 <project> --rollback       go back to the previous successful deploy
+  $0 <project> --history        show the recorded deploy history
+  $0 --update                   update this script from the Sebyone repository
+  $0 --list                     list the configured projects and their mode
+  $0 --help                     this help
+  $0 --version                  print the version
+
+  <project> is the config's base name, or a path to a .dep/.ddep file.
+
+OPTIONS
+  Both modes
+    --no-db         code-only update: skip the DB-touching commands — the
+                    'db:'-tagged entries of POST_INSTALL / POST_UP (migrations,
+                    seed). The database is left untouched.
+    --no-git        deploy the code already on disk, without fetching.
+    --rollback      redeploy the commit of the previous successful deploy. It is
+                    recorded too, so a second --rollback goes one step further
+                    back rather than returning to the faulty commit.
+    --no-rollback   on failure leave the tree at the failed version instead of
+                    restoring the previous commit (default is to restore).
+    --history       show the recorded deploys and the --rollback target.
+    --dry-run       print the steps without changing anything.
+  Docker mode only
+    --no-build      restart the containers without rebuilding the image.
+
+DEPLOY STEPS
+  bare      pre-flight (permissions, binaries, SSH) -> clone/update -> runtime
+            dirs -> composer -> POST_INSTALL -> permissions -> VERIFY (as
+            TARGET_USER) -> nginx -t + reload -> HTTP_CHECK -> email
+  docker    pre-flight (docker, compose, daemon, compose file, env, network) ->
+            checkout -> build -> up -> POST_UP -> HEALTHCHECK (in container) ->
+            HTTP_CHECK (from the host) -> prune
+
+  Any failure after the code has been replaced triggers the rollback: the
+  previously live commit is restored and put back in service. Migrations are NOT
+  undone — declare that in ROLLBACK_CMDS if the project needs it.
+
+ROLLBACK & HISTORY
+  One line per successful deploy in:
+    $STATE_DIR/<project>.history
+  It sits next to the tool, not inside the project, so it survives the
+  'git reset --hard' of the deploy. Keep it if you move the installation, or you
+  lose the history and with it --rollback.
+
+ENVIRONMENT
+  DEPLOYER_CONF_DIR    config directory   (default: $SCRIPT_DIR/conf)
+  DEPLOYER_STATE_DIR   deploy state dir   (default: $SCRIPT_DIR/.state)
+
+EXAMPLES
+  sudo $0 shareforces                 # full deploy (with migrations)
+  sudo $0 shareforces --no-db         # code/assets only: does not touch the DB
+  sudo $0 shareforces --dry-run       # show what it would do
+  sudo $0 myapp --no-build            # docker: restart without rebuilding
+  sudo $0 shareforces --history       # what was deployed, and when
+  sudo $0 shareforces --rollback      # back to the previous deploy
+  sudo $0 --update                    # update the tool itself
+
+  Run with sudo on the server in bare mode: it chowns to the web user and
+  reloads nginx. The permission pre-flight fails fast on a misconfigured run,
+  before applying anything.
+
+DOCUMENTATION
+  Full reference (parameters, stacks, prerequisites, troubleshooting):
+  DEPLOYER.md in the devops-deployer repository.
+EOF
+  echo
+  list_projects_stdout
+}
+
+# Configured projects, one per line, with the mode their extension selects.
+# Written to stdout so `--help` / `--list` stay pipeable; list_projects() sends
+# the same thing to stderr, where it accompanies a usage error.
+list_projects_stdout() {
+  local found="no" f name
   for f in "$CONF_DIR"/*.dep "$CONF_DIR"/*.ddep; do
     [[ -e "$f" ]] || continue
-    if [[ "$found" == "no" ]]; then echo "  available projects:" >&2; found="yes"; fi
+    name="$(basename "$f")"; name="${name%.ddep}"; name="${name%.dep}"
+    # example.* are the shipped templates, not deployable projects.
+    [[ "$name" == "example" ]] && continue
+    if [[ "$found" == "no" ]]; then echo "CONFIGURED PROJECTS"; found="yes"; fi
     case "$f" in
-      *.ddep) echo "    - $(basename "${f%.ddep}")   (docker)" >&2 ;;
-      *)      echo "    - $(basename "${f%.dep}")   (bare)" >&2 ;;
+      *.ddep) echo "  $name   (docker)" ;;
+      *)      echo "  $name   (bare)" ;;
     esac
   done
-  [[ "$found" == "yes" ]] || echo "  (no project configured in $CONF_DIR)" >&2
+  [[ "$found" == "yes" ]] || echo "CONFIGURED PROJECTS
+  (none in $CONF_DIR — copy conf/example.dep or conf/example.ddep to start)"
 }
+
+list_projects() { list_projects_stdout >&2; }
 
 # ── Self-update ───────────────────────────────────────────────────────────────
 # Download the canonical deployer.sh, validate it (syntax + it must report its
@@ -148,9 +233,9 @@ ACTION="deploy"
 for arg in "$@"; do
   case "$arg" in
     -v|--version) echo "deployer.sh v$DEPLOYER_VERSION — Sebyone S.r.l."; exit 0 ;;
-    -h|--help)    usage; exit 0 ;;
+    -h|--help)    show_help; exit 0 ;;
     --update)     ACTION="update" ;;
-    --list)       list_projects; exit 0 ;;
+    --list)       list_projects_stdout; exit 0 ;;
     --no-db)      SKIP_DB="yes" ;;
     --no-git)     SKIP_GIT="yes" ;;
     --no-build)   SKIP_BUILD="yes" ;;

@@ -20,6 +20,7 @@ decide come viene pubblicato:
 ./deployer.sh <progetto>              # deploy
 ./deployer.sh <progetto> --rollback   # torna al deploy precedente
 ./deployer.sh --update                # aggiorna lo strumento
+./deployer.sh --help                  # tutti i comandi, autore e versione
 ```
 
 Questo repository è la **copia canonica** dello strumento: le modifiche si fanno
@@ -111,6 +112,7 @@ Verifica:
 
 ```bash
 ./deployer.sh --version    # deployer.sh v2.0.0 — Sebyone S.r.l.
+./deployer.sh --help       # riferimento completo: comandi, opzioni, esempi
 ./deployer.sh --list       # elenco progetti configurati, con la loro modalità
 ```
 

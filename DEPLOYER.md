@@ -28,6 +28,7 @@ modalità**:
 ./deployer.sh <progetto> [opzioni]
 ./deployer.sh --update            # aggiorna lo script dal repository Sebyone
 ./deployer.sh --list              # elenca i progetti configurati e la loro modalità
+./deployer.sh --help              # riferimento completo: autore, versione, comandi
 ```
 
 | Opzione | Modalità | Effetto |
@@ -39,12 +40,17 @@ modalità**:
 | `--history` | entrambe | mostra i deploy registrati e il target di `--rollback` |
 | `--dry-run` | entrambe | stampa i passi senza cambiare nulla |
 | `--no-build` | docker | riavvia i container senza ricostruire l'immagine |
+| `--update` | — | aggiorna lo script stesso (vedi sotto) |
+| `--list` | — | elenca i progetti configurati con la loro modalità (esclude i template `example.*`) |
+| `-h`, `--help` | — | riferimento completo: descrizione, autore, versione, licenza, tutti i comandi, passi del deploy, variabili d'ambiente ed esempi |
 | `-v`, `--version` | — | stampa la versione |
-| `-h`, `--help` | — | uso + elenco progetti |
 
-Senza argomenti stampa l'uso ed elenca i progetti (uscita `2`). Si può passare un
-nome nudo oppure il percorso completo a un file di config. La cartella delle
-config si cambia con `DEPLOYER_CONF_DIR`, quella dello stato con
+`--help` scrive su **stdout** ed esce `0`, così si può passare a `less` o
+`grep`; l'uso breve degli errori va su stderr. Senza argomenti stampa l'uso
+breve ed esce `2`; un'opzione sconosciuta esce `1`.
+
+Si può passare un nome nudo oppure il percorso completo a un file di config. La
+cartella delle config si cambia con `DEPLOYER_CONF_DIR`, quella dello stato con
 `DEPLOYER_STATE_DIR`.
 
 Esegui con `sudo` sul server in modalità bare (fa `chown` a `www-data` e ricarica
@@ -655,6 +661,13 @@ proxy e viene ricaricato.
   `curl` e retry, che provano porta pubblicata / reverse proxy / TLS: l'unico
   controllo che un `exec` nel container non può fare. E **`--dry-run`**, che
   stampa i passi senza cambiare nulla.
+
+  Nuovo: **`--help`** completo — descrizione dello strumento, autore, versione,
+  licenza, sorgente, tutti i comandi e le opzioni con la loro spiegazione, i passi
+  del deploy per modalità, dove vive lo storico, le variabili d'ambiente ed
+  esempi. Scrive su stdout ed esce `0` (pipeable), mentre l'uso breve degli
+  errori resta su stderr. `--list` elenca i progetti configurati con la loro
+  modalità, escludendo i template `example.*`.
 
   **Docker, incongruenze risolte:** `PROJECT_ROOT` è ora obbligatorio ed
   esplicito — la 1.0.0 lo indovinava come "3 livelli sopra lo script", che con lo
