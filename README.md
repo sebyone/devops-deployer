@@ -24,8 +24,13 @@ decide come viene pubblicato:
 ```
 
 Questo repository è la **copia canonica** dello strumento: le modifiche si fanno
-qui, e sui server si allineano con `--update`. Riferimento completo di parametri,
-passi e troubleshooting: **[DEPLOYER.md](DEPLOYER.md)**.
+qui, e sui server si allineano con `--update`.
+
+- **[docs/DEPLOYER.md](docs/DEPLOYER.md)** — riferimento dello strumento: tutti i
+  parametri, i profili `STACK`, i prerequisiti, troubleshooting, changelog.
+- **[docs/ONBOARDING-PROGETTO.md](docs/ONBOARDING-PROGETTO.md)** — come rendere un
+  **nuovo progetto** compatibile: cartelle, config, e i tool `postdeploy` /
+  `testenv` da fornire.
 
 ---
 
@@ -62,7 +67,7 @@ Le opzioni si possono combinare e stanno in qualunque posizione:
 > Un secondo `--rollback` va un passo **più indietro**, non torna al commit
 > difettoso: il rollback viene registrato a sua volta nello storico. E il
 > rollback ripristina **solo il codice** — le migrazioni non vengono annullate, va
-> dichiarato in `ROLLBACK_CMDS` (vedi [DEPLOYER.md](DEPLOYER.md)).
+> dichiarato in `ROLLBACK_CMDS` (vedi [DEPLOYER.md](docs/DEPLOYER.md)).
 
 ### Codici di uscita e variabili d'ambiente
 
@@ -184,7 +189,8 @@ devops-deployer/
 ├── conf/
 │   ├── example.dep        template bare — copialo in conf/<progetto>.dep
 │   └── example.ddep       template docker — copialo in conf/<progetto>.ddep
-├── DEPLOYER.md            documentazione completa + changelog
+├── docs/
+│   └── DEPLOYER.md        documentazione completa + changelog
 └── README.md
 ```
 
@@ -202,6 +208,10 @@ Ogni **progetto** che usa lo strumento fornisce, nel proprio repository:
 > **Regola pratica:** se un file sa *cos'è* il progetto → sta nel repo del
 > progetto (config e `tools/…`). Se è la meccanica del deploy uguale per tutti →
 > sta qui.
+
+Guida completa all'onboarding di un nuovo progetto — struttura delle cartelle,
+contratto che i tool devono rispettare, esempi e errori tipici:
+**[docs/ONBOARDING-PROGETTO.md](docs/ONBOARDING-PROGETTO.md)**.
 
 ---
 
@@ -253,4 +263,4 @@ sudo ./deployer.sh shareforces --rollback   # torna al precedente
 cd /opt/deployer && sudo ./deployer.sh --update
 ```
 
-Parametri, passi, stack e troubleshooting: **[DEPLOYER.md](DEPLOYER.md)**.
+Parametri, passi, stack e troubleshooting: **[DEPLOYER.md](docs/DEPLOYER.md)**.

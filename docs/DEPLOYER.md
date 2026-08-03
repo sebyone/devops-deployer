@@ -234,6 +234,10 @@ In questo repository (la copia canonica) `conf/` contiene solo i template
 `example.dep` e `example.ddep`: le config dei progetti vivono nei rispettivi
 repository, accanto alla loro copia dello strumento.
 
+> **Nuovo progetto?** [ONBOARDING-PROGETTO.md](ONBOARDING-PROGETTO.md) spiega
+> cosa deve fornire il progetto per essere pubblicabile: struttura delle cartelle,
+> config, e i tool `postdeploy` / `testenv` con il contratto che devono rispettare.
+
 ### Parametri comuni
 
 | Chiave | Default | Significato |

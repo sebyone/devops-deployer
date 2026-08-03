@@ -144,8 +144,11 @@ EXAMPLES
   before applying anything.
 
 DOCUMENTATION
-  Full reference (parameters, stacks, prerequisites, troubleshooting):
-  DEPLOYER.md in the devops-deployer repository.
+  In the devops-deployer repository:
+    docs/DEPLOYER.md             full reference — parameters, stacks,
+                                 prerequisites, troubleshooting
+    docs/ONBOARDING-PROGETTO.md  how to make a new project deployable:
+                                 folders, config, postdeploy / testenv tools
 EOF
   echo
   list_projects_stdout
