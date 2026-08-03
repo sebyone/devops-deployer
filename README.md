@@ -29,6 +29,59 @@ passi e troubleshooting: **[DEPLOYER.md](DEPLOYER.md)**.
 
 ---
 
+## Comandi e opzioni
+
+`<progetto>` è il nome base della config, oppure il percorso a un file
+`.dep`/`.ddep`.
+
+### Comandi
+
+| Comando | Effetto |
+|---|---|
+| `./deployer.sh <progetto>` | Pubblica il progetto |
+| `./deployer.sh <progetto> --rollback` | Ripubblica il commit del **deploy precedente** |
+| `./deployer.sh <progetto> --history` | Mostra i deploy registrati e il target di `--rollback` |
+| `./deployer.sh --update` | Aggiorna lo script stesso dal repository Sebyone |
+| `./deployer.sh --list` | Elenca i progetti configurati con la loro modalità |
+| `./deployer.sh --help`, `-h` | Riferimento completo: descrizione, autore, versione, licenza, comandi, passi, esempi |
+| `./deployer.sh --version`, `-v` | Stampa la versione |
+
+### Opzioni di deploy
+
+| Opzione | Modalità | Effetto |
+|---|---|---|
+| `--no-db` | entrambe | **Aggiornamento di solo codice**: salta i comandi marcati `db:` in `POST_INSTALL`/`POST_UP` (migrazioni, seed). Il database non viene toccato. |
+| `--no-git` | entrambe | Pubblica il codice già su disco, senza fetch. |
+| `--no-rollback` | entrambe | In caso di errore lascia l'albero alla versione fallita, invece di ripristinare il commit precedente (il default è ripristinare). |
+| `--dry-run` | entrambe | Stampa i passi senza cambiare nulla. |
+| `--no-build` | docker | Riavvia i container senza ricostruire l'immagine. |
+
+Le opzioni si possono combinare e stanno in qualunque posizione:
+`./deployer.sh shareforces --no-db --dry-run`.
+
+> Un secondo `--rollback` va un passo **più indietro**, non torna al commit
+> difettoso: il rollback viene registrato a sua volta nello storico. E il
+> rollback ripristina **solo il codice** — le migrazioni non vengono annullate, va
+> dichiarato in `ROLLBACK_CMDS` (vedi [DEPLOYER.md](DEPLOYER.md)).
+
+### Codici di uscita e variabili d'ambiente
+
+| Codice | Significato |
+|---|---|
+| `0` | Deploy (o rollback, update, list, help) riuscito |
+| `1` | Errore: passo fallito, opzione sconosciuta, config non trovata |
+| `2` | Invocazione senza progetto (stampa l'uso breve) |
+
+`--help` scrive su **stdout** ed esce `0`, così si può passare a `less` o `grep`;
+l'uso breve degli errori va su stderr.
+
+| Variabile | Default | Significato |
+|---|---|---|
+| `DEPLOYER_CONF_DIR` | `<script-dir>/conf` | Cartella delle configurazioni |
+| `DEPLOYER_STATE_DIR` | `<script-dir>/.state` | Storico dei deploy (serve a `--rollback`) |
+
+---
+
 ## Novità della 2.0.0
 
 La 2.0.0 unifica `bare/deploy.sh` (v1.10.0) e `docker/ddeploy.sh` (v1.0.0) in un
