@@ -1,0 +1,1328 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+# =============================================================================
+#  Sebyone S.r.l. — https://sebyone.it
+#  Parametric deploy tool — bare-metal (nginx/systemd) and Docker Compose
+# -----------------------------------------------------------------------------
+#  File     : deployer.sh
+#  Version  : 2.0.0
+#  Author   : Paolo Lo Giacco <p.logacco@sebyone.it>
+#  License  : proprietary — © 2026 Sebyone S.r.l. All rights reserved.
+# -----------------------------------------------------------------------------
+#  One script, many projects, two runtimes. The configuration file decides which:
+#
+#      ./deployer.sh <project>            deploy
+#      ./deployer.sh <project> --rollback go back to the previous deploy
+#      ./deployer.sh --update             fetch the latest deployer.sh
+#
+#  The config is a bash file `source`d from  <script-dir>/conf/<project>.<ext> :
+#
+#      conf/<project>.dep    MODE=bare    — app on the server (nginx + PHP-FPM /
+#                                           systemd), provisioned in TARGET_PATH
+#      conf/<project>.ddep   MODE=docker  — app in containers (Docker Compose)
+#
+#  The extension picks the mode; a `.dep` may also set MODE explicitly. Steps
+#  common to both modes (config loading, git checkout, rollback state, POST_*,
+#  verification, --update) are shared — only the runtime-specific steps branch.
+#  See conf/example.dep and conf/example.ddep.
+# =============================================================================
+
+DEPLOYER_VERSION="2.0.0"
+
+# Canonical source of the tool: --update fetches this file and replaces itself.
+DEPLOYER_UPDATE_URL="https://raw.githubusercontent.com/sebyone/devops-deployer/main/deployer.sh"
+
+SCRIPT_PATH="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/$(basename "${BASH_SOURCE[0]}")"
+SCRIPT_DIR="$(dirname "$SCRIPT_PATH")"
+CONF_DIR="${DEPLOYER_CONF_DIR:-$SCRIPT_DIR/conf}"
+# Rollback bookkeeping: one small file per project, written before the first
+# change and read by --rollback. Kept next to the tool so it survives a
+# `reset --hard` inside the project tree.
+STATE_DIR="${DEPLOYER_STATE_DIR:-$SCRIPT_DIR/.state}"
+
+log()  { echo "[$(date +'%F %T')] $*"; }
+err()  { echo "[$(date +'%F %T')] ERROR: $*" >&2; }
+die()  { err "$*"; exit 1; }
+
+# A POST_INSTALL/POST_UP entry may carry a leading "db:" tag marking it as a
+# command that touches the database (migration, seed, …). cmd_is_db / cmd_strip
+# split the two, so `--no-db` can skip exactly those and keep the rest.
+cmd_is_db() { [[ "$1" =~ ^[[:space:]]*db:[[:space:]]* ]]; }
+cmd_strip() { local c="$1"; c="${c#"${c%%[![:space:]]*}"}"; echo "${c#db:}" | sed 's/^[[:space:]]*//'; }
+
+# ── Argument parsing ──────────────────────────────────────────────────────────
+usage() {
+  cat >&2 <<EOF
+Usage: $0 <project> [options]
+       $0 --update            update this script from the Sebyone repository
+       $0 --list              list the configured projects
+  loads config from: $CONF_DIR/<project>.dep (bare) or .ddep (docker)
+
+  Common options
+    --no-db         code-only update: skip the DB-touching commands
+                    (the 'db:'-tagged entries of POST_INSTALL / POST_UP)
+    --no-git        deploy the code already on disk, without fetching
+    --rollback      redeploy the previous successful commit (see --history)
+    --no-rollback   on failure leave the tree as-is instead of rolling back
+    --history       show the recorded deploy history of the project
+    --dry-run       print the steps without changing anything
+  Bare mode only
+    (no extra options — steps are driven by the .dep)
+  Docker mode only
+    --no-build      restart the containers without rebuilding the image
+EOF
+  list_projects
+}
+
+list_projects() {
+  local found="no" f
+  for f in "$CONF_DIR"/*.dep "$CONF_DIR"/*.ddep; do
+    [[ -e "$f" ]] || continue
+    if [[ "$found" == "no" ]]; then echo "  available projects:" >&2; found="yes"; fi
+    case "$f" in
+      *.ddep) echo "    - $(basename "${f%.ddep}")   (docker)" >&2 ;;
+      *)      echo "    - $(basename "${f%.dep}")   (bare)" >&2 ;;
+    esac
+  done
+  [[ "$found" == "yes" ]] || echo "  (no project configured in $CONF_DIR)" >&2
+}
+
+# ── Self-update ───────────────────────────────────────────────────────────────
+# Download the canonical deployer.sh, validate it (syntax + it must report its
+# own version), keep a .bak, then replace this file. Everything happens on a
+# temp copy first: a truncated or HTML error-page download never lands on the
+# script that is running.
+self_update() {
+  local tmp new_version
+  command -v bash >/dev/null 2>&1 || die "bash not found"
+  tmp="$(mktemp "${TMPDIR:-/tmp}/deployer.XXXXXX")"
+  # shellcheck disable=SC2064
+  trap "rm -f '$tmp'" EXIT
+
+  log "Current version: $DEPLOYER_VERSION"
+  log "Fetching: $DEPLOYER_UPDATE_URL"
+  if command -v curl >/dev/null 2>&1; then
+    curl -fsSL -o "$tmp" "$DEPLOYER_UPDATE_URL" \
+      || die "download failed. Fix: check network/DNS, or that the repository is reachable (it is private — see README)."
+  elif command -v wget >/dev/null 2>&1; then
+    wget -qO "$tmp" "$DEPLOYER_UPDATE_URL" \
+      || die "download failed. Fix: check network/DNS, or that the repository is reachable (it is private — see README)."
+  else
+    die "neither curl nor wget found — install one, or update manually (see README)."
+  fi
+
+  [[ -s "$tmp" ]] || die "downloaded file is empty — aborting, $SCRIPT_PATH untouched."
+  head -n1 "$tmp" | grep -q '^#!.*bash' \
+    || die "downloaded file is not a bash script (a private-repo URL usually returns an HTML page) — aborting, $SCRIPT_PATH untouched."
+  bash -n "$tmp" \
+    || die "downloaded script has syntax errors — aborting, $SCRIPT_PATH untouched."
+  new_version="$(bash "$tmp" --version 2>/dev/null | sed -n 's/.*v\([0-9][^ ]*\).*/\1/p' | head -n1)"
+  [[ -n "$new_version" ]] \
+    || die "downloaded script does not report a version — aborting, $SCRIPT_PATH untouched."
+
+  if [[ "$new_version" == "$DEPLOYER_VERSION" ]]; then
+    log "Already at the latest version ($DEPLOYER_VERSION) — nothing to do."
+    return 0
+  fi
+
+  [[ -w "$SCRIPT_DIR" ]] || die "cannot write in $SCRIPT_DIR — re-run with sudo."
+  cp -p "$SCRIPT_PATH" "$SCRIPT_PATH.bak" || die "could not back up $SCRIPT_PATH"
+  log "Backup: $SCRIPT_PATH.bak"
+  cat "$tmp" >"$SCRIPT_PATH" || die "could not write $SCRIPT_PATH (restore from $SCRIPT_PATH.bak)"
+  chmod +x "$SCRIPT_PATH"
+  log "Updated: $DEPLOYER_VERSION -> $new_version"
+  log "Revert with: mv '$SCRIPT_PATH.bak' '$SCRIPT_PATH'"
+}
+
+PROJECT=""
+SKIP_DB="no"          # --no-db: don't run DB-touching commands
+SKIP_GIT="no"         # --no-git: use the code already on disk
+SKIP_BUILD="no"       # --no-build: docker mode, don't rebuild the image
+DO_ROLLBACK="ask"     # --rollback: redeploy the previous commit
+ROLLBACK_ON_FAIL=""   # --no-rollback disables the automatic one
+SHOW_HISTORY="no"
+DRY_RUN="no"
+ACTION="deploy"
+
+for arg in "$@"; do
+  case "$arg" in
+    -v|--version) echo "deployer.sh v$DEPLOYER_VERSION — Sebyone S.r.l."; exit 0 ;;
+    -h|--help)    usage; exit 0 ;;
+    --update)     ACTION="update" ;;
+    --list)       list_projects; exit 0 ;;
+    --no-db)      SKIP_DB="yes" ;;
+    --no-git)     SKIP_GIT="yes" ;;
+    --no-build)   SKIP_BUILD="yes" ;;
+    --rollback)   ACTION="rollback" ;;
+    --no-rollback) ROLLBACK_ON_FAIL="no" ;;
+    --history)    SHOW_HISTORY="yes" ;;
+    --dry-run)    DRY_RUN="yes" ;;
+    -*)           die "unknown option: $arg (see --help)" ;;
+    *)
+      [[ -n "$PROJECT" ]] && die "unexpected extra argument: $arg (project already '$PROJECT')"
+      PROJECT="$arg"
+      ;;
+  esac
+done
+
+if [[ "$ACTION" == "update" ]]; then
+  self_update
+  exit 0
+fi
+
+if [[ -z "$PROJECT" ]]; then
+  usage
+  exit 2
+fi
+
+# ── Config lookup: the extension picks the mode ───────────────────────────────
+# Accept a bare project name (conf/<name>.dep or .ddep — .dep wins if both
+# exist) or a direct path to a config file.
+CONF_FILE=""
+MODE=""
+if [[ "$PROJECT" == *.dep || "$PROJECT" == *.ddep ]] && [[ -f "$PROJECT" ]]; then
+  CONF_FILE="$PROJECT"
+  PROJECT="$(basename "$PROJECT")"; PROJECT="${PROJECT%.ddep}"; PROJECT="${PROJECT%.dep}"
+else
+  PROJECT="${PROJECT%.dep}"; PROJECT="${PROJECT%.ddep}"
+  if [[ -f "$CONF_DIR/$PROJECT.dep" ]]; then
+    CONF_FILE="$CONF_DIR/$PROJECT.dep"
+    if [[ -f "$CONF_DIR/$PROJECT.ddep" ]]; then
+      err "both $PROJECT.dep and $PROJECT.ddep exist in $CONF_DIR — using the .dep (bare)."
+      err "  Fix: pass the full path to pick the other one, or rename one of them."
+    fi
+  elif [[ -f "$CONF_DIR/$PROJECT.ddep" ]]; then
+    CONF_FILE="$CONF_DIR/$PROJECT.ddep"
+  fi
+fi
+if [[ -z "$CONF_FILE" ]]; then
+  err "config file not found: $CONF_DIR/$PROJECT.dep or $CONF_DIR/$PROJECT.ddep"
+  list_projects
+  exit 1
+fi
+case "$CONF_FILE" in
+  *.ddep) MODE="docker" ;;
+  *)      MODE="bare" ;;
+esac
+
+# ── Defaults (overridable by the config) ──────────────────────────────────────
+# Step toggles and dir lists start EMPTY on purpose: an empty value means "not
+# set by the config", so apply_stack_defaults() can fill it in from the stack.
+# A config that sets them explicitly always wins.
+
+# --- common ---
+BRANCH="main"
+REPO_SSH_URL=""
+REPO_SSH_KEY=""
+SITE_URL=""
+# Automatic rollback on failure (see the rollback section). Both modes.
+ROLLBACK="yes"
+# Commands re-run after a rollback restored the previous commit — whatever is
+# needed to make that older code live again (rebuild, restart, cache rebuild).
+# If empty, bare mode falls back to re-running the non-db POST_INSTALL and
+# docker mode to a rebuild+up.
+ROLLBACK_CMDS=()
+# How many deploys to remember per project (history + rollback targets).
+KEEP_HISTORY="10"
+
+# --- bare mode ---
+STACK="php-nginx"          # deployment stack; drives which steps/dirs apply
+TARGET_PATH=""
+TARGET_USER="www-data"
+TARGET_GROUP="www-data"
+# Step toggles — empty = "let the stack decide" (see apply_stack_defaults).
+# Migrations are NOT a toggle here: they live in POST_INSTALL in the config.
+DO_COMPOSER=""
+DO_PERMISSIONS=""
+DO_NGINX=""
+DO_EMAIL=""
+# Directories (relative to TARGET_PATH) made web-writable. Empty = stack default;
+# set it in the config to override, or use WRITABLE_DIRS_EXTRA to only add to it.
+WRITABLE_DIRS=""
+WRITABLE_DIRS_EXTRA=""
+# Runtime dirs that must EXIST (created, owned by TARGET_USER) *before* post-install
+# runs — e.g. storage/ for SQLite, storage/sessions, storage/packages. These are
+# git-ignored, so a fresh clone lacks them and the migration would fail with
+# "unable to open database file". Empty = stack default.
+RUNTIME_DIRS=""
+COMPOSER_FLAGS="--no-dev --no-interaction --prefer-dist"
+NGINX_VHOST=""
+SEND_EMAIL_BIN="/usr/local/sbin/send-deploy-email"
+# ── Post-install commands (bare) ──────────────────────────────────────────────
+# Commands run inside TARGET_PATH after composer, in order: migrations, cache
+# warmup, asset build, … Every project defines what it needs in the config — the
+# script makes NO assumption (e.g. the DB migration lives here, not as a toggle):
+#     POST_INSTALL=(
+#       "db: php artisan migrate --force"
+#       "php artisan config:cache"
+#     )
+POST_INSTALL=()
+# ── Verification commands (bare) ──────────────────────────────────────────────
+# Run inside TARGET_PATH AFTER permissions, as TARGET_USER (the web-server user)
+# — so they check exactly what the running app will see (e.g. that storage/ is
+# writable by www-data, not by root). A failing VERIFY command aborts the deploy.
+#     VERIFY=( "php tools/testenv.php --no-mail" )
+VERIFY=()
+
+# --- docker mode ---
+# PROJECT_ROOT is where the repo lives: the compose file, the .env and the git
+# checkout are resolved from it. It MUST be set explicitly in the .ddep (as
+# TARGET_PATH is in bare mode) — v1 guessed it as "3 levels above the script",
+# which silently resolved to / when the tool was installed centrally.
+PROJECT_ROOT=""
+COMPOSE_FILE="docker-compose.yml"   # absolute, or relative to PROJECT_ROOT
+COMPOSE_PROJECT_NAME=""             # -p of compose (default: compose's own)
+SERVICE="app"                       # main service (exec target for POST_UP/health)
+ENV_FILE=".env"                     # absolute, or relative to PROJECT_ROOT
+ENV_FILE_REQUIRED="yes"             # "no" if the compose needs no env file
+DOCKER_NETWORK=""                   # external network, created when missing
+DO_GIT_PULL="yes"                   # can be turned off by the config or --no-git
+DO_BUILD="yes"                      # image build (off with --no-build)
+BUILD_ARGS=""                       # extra args for 'compose build'
+UP_FLAGS="-d"                       # flags for 'compose up'
+PRUNE_AFTER="no"                    # 'docker image prune -f' at the end
+# ── POST_UP: commands run IN the container after 'up', in order ───────────────
+# Each is run with `docker compose exec -T <SERVICE> sh -lc '<cmd>'`. Prefix with
+# "db:" the ones that touch the database: --no-db skips exactly those.
+POST_UP=()
+# ── HEALTHCHECK: checks after POST_UP ─────────────────────────────────────────
+# Run in the container with `exec -T`; a failure aborts (and rolls back).
+HEALTHCHECK=()
+# ── HTTP_CHECK: checks from OUTSIDE the container ─────────────────────────────
+# URLs fetched from the host after the container checks: they prove the service
+# is reachable through the published port / reverse proxy, which an in-container
+# check cannot. Each entry is "<url>" or "<url> <expected-status>" (default 200).
+#     HTTP_CHECK=( "http://127.0.0.1:8080/up" "https://app.example.com/ 200" )
+HTTP_CHECK=()
+HTTP_CHECK_RETRIES="10"             # attempts per URL (the app may still boot)
+HTTP_CHECK_DELAY="3"                # seconds between attempts
+
+# shellcheck source=/dev/null
+log "Loading config: $CONF_FILE"
+source "$CONF_FILE"
+
+# CLI flags win over the config's own toggles.
+[[ "$SKIP_BUILD" == "yes" ]] && DO_BUILD="no"
+[[ "$SKIP_GIT"   == "yes" ]] && DO_GIT_PULL="no"
+[[ -n "$ROLLBACK_ON_FAIL" ]] && ROLLBACK="$ROLLBACK_ON_FAIL"
+
+# A .dep may declare MODE explicitly; the extension is the default.
+case "${MODE:-}" in
+  bare|docker) ;;
+  *) die "invalid MODE '$MODE' in $CONF_FILE (supported: bare, docker)" ;;
+esac
+
+run() {   # execute, or just print under --dry-run
+  if [[ "$DRY_RUN" == "yes" ]]; then log "  (dry-run) $*"; return 0; fi
+  "$@"
+}
+
+# ── Stack profiles (bare mode) ────────────────────────────────────────────────
+# Each stack sets the DEFAULT step toggles and writable dirs for a class of
+# project. Anything the config set explicitly is preserved (only empty values are
+# filled). To add a stack, add a case here — nothing else in the script changes.
+apply_stack_defaults() {
+  # $1 = variable name, $2 = default, used only when the current value is empty.
+  _def() { local -n _ref="$1"; [[ -z "${_ref}" ]] && _ref="$2" || true; }
+  local stack_dirs="" stack_runtime=""
+  case "$STACK" in
+    php-nginx)
+      _def DO_COMPOSER "yes"
+      _def DO_PERMISSIONS "yes"
+      _def DO_NGINX "yes"
+      _def DO_EMAIL "no"
+      stack_dirs="storage vendor"
+      stack_runtime="storage storage/sessions storage/packages"
+      ;;
+    php-laravel)           # Laravel app served by nginx + PHP-FPM. Like php-nginx
+                           # (composer, permissions, nginx) but with Laravel's own
+                           # writable/runtime layout: the framework writes to
+                           # storage/ (logs, cache, compiled views, file sessions)
+                           # and to bootstrap/cache (config/route/view caches). Those
+                           # dirs are git-ignored, so a fresh clone lacks them and the
+                           # first `php artisan` (migrate / config:cache) fails until
+                           # they exist and are owned by the web user. vendor/ is
+                           # populated by composer as root and NOT written at runtime,
+                           # so it is deliberately left out of WRITABLE_DIRS.
+                           # POST_INSTALL/VERIFY (npm build, migrate --force, *:cache,
+                           # storage:link, migrate:status) live in the config.
+      _def DO_COMPOSER "yes"
+      _def DO_PERMISSIONS "yes"
+      _def DO_NGINX "yes"
+      _def DO_EMAIL "no"
+      stack_dirs="storage bootstrap/cache"
+      stack_runtime="storage storage/framework storage/framework/cache storage/framework/sessions storage/framework/views storage/logs bootstrap/cache"
+      ;;
+    static-nginx)          # plain static site served by nginx: no build steps
+      _def DO_COMPOSER "no"
+      _def DO_PERMISSIONS "yes"
+      _def DO_NGINX "yes"
+      _def DO_EMAIL "no"
+      stack_dirs=""
+      stack_runtime=""
+      ;;
+    node-spring-nginx)     # SvelteKit (adapter-node) frontend + Spring Boot service(s)
+                           # behind an nginx reverse proxy. No PHP/composer: the
+                           # build (npm/maven) and the systemd service restarts live
+                           # in POST_INSTALL; nginx only reverse-proxies + is reloaded.
+                           # Artifacts (frontend/build, */target/*.jar) are read by
+                           # the app's systemd unit user, so no app-writable repo dir
+                           # is needed by default (add via WRITABLE_DIRS if required).
+      _def DO_COMPOSER "no"
+      _def DO_PERMISSIONS "yes"
+      _def DO_NGINX "yes"
+      _def DO_EMAIL "no"
+      stack_dirs=""
+      stack_runtime=""
+      ;;
+    python-nginx)          # Python service (FastAPI/uvicorn, Flask, …) run by its
+                           # own systemd unit, behind an nginx reverse proxy. No
+                           # PHP/composer: the virtualenv, the unit and the restart
+                           # live in POST_INSTALL; nginx only reverse-proxies + is
+                           # reloaded.
+                           #
+                           # NO writable dir in the repo BY DEFAULT, and that is the
+                           # point of this stack: a Python project keeps its state in
+                           # a directory the service writes to (SQLite, uploads,
+                           # caches), and if that directory lives inside TARGET_PATH
+                           # the `git reset --hard` above silently reverts it on every
+                           # deploy — worse when the file is *tracked*, because then
+                           # git actively restores the committed copy over live data.
+                           # Keep the state OUTSIDE the tree and symlink it in, or
+                           # list it in WRITABLE_DIRS only if it is genuinely
+                           # git-ignored and disposable.
+      _def DO_COMPOSER "no"
+      _def DO_PERMISSIONS "yes"
+      _def DO_NGINX "yes"
+      _def DO_EMAIL "no"
+      stack_dirs=""
+      stack_runtime=""
+      ;;
+    none|custom)           # no stack assumptions: rely entirely on the config
+      _def DO_COMPOSER "no"
+      _def DO_PERMISSIONS "yes"
+      _def DO_NGINX "no"
+      _def DO_EMAIL "no"
+      stack_dirs=""
+      stack_runtime=""
+      ;;
+    *)
+      die "unknown STACK '$STACK' in $CONF_FILE (supported: php-nginx, php-laravel, static-nginx, node-spring-nginx, python-nginx, none)"
+      ;;
+  esac
+  # Writable dirs: the config's WRITABLE_DIRS overrides the stack default
+  # entirely; WRITABLE_DIRS_EXTRA is always appended.
+  [[ -z "$WRITABLE_DIRS" ]] && WRITABLE_DIRS="$stack_dirs"
+  WRITABLE_DIRS="$(echo "$WRITABLE_DIRS $WRITABLE_DIRS_EXTRA" | xargs)"
+  # Runtime dirs default to the stack's (git-ignored, so must be created).
+  [[ -z "$RUNTIME_DIRS" ]] && RUNTIME_DIRS="$stack_runtime"
+  RUNTIME_DIRS="$(echo "$RUNTIME_DIRS" | xargs)"
+}
+
+# ── Validate required config, per mode ────────────────────────────────────────
+if [[ "$MODE" == "bare" ]]; then
+  apply_stack_defaults
+  : "${REPO_SSH_URL:?REPO_SSH_URL must be set in $CONF_FILE}"
+  : "${TARGET_PATH:?TARGET_PATH must be set in $CONF_FILE}"
+  REPO_DIR="$TARGET_PATH"
+else
+  : "${SERVICE:?SERVICE must be set in $CONF_FILE}"
+  # PROJECT_ROOT is mandatory: guessing it is what made v1 fragile.
+  [[ -n "$PROJECT_ROOT" ]] || die "PROJECT_ROOT must be set in $CONF_FILE (absolute path to the project checkout — it is where COMPOSE_FILE, ENV_FILE and the git checkout are resolved from)"
+  [[ "$PROJECT_ROOT" == /* ]] || die "PROJECT_ROOT must be an absolute path (got '$PROJECT_ROOT') in $CONF_FILE"
+  REPO_DIR="$PROJECT_ROOT"
+  # Relative COMPOSE_FILE/ENV_FILE are resolved against PROJECT_ROOT.
+  resolve() { case "$1" in /*) echo "$1" ;; *) echo "$PROJECT_ROOT/$1" ;; esac; }
+  COMPOSE_FILE_ABS="$(resolve "$COMPOSE_FILE")"
+  ENV_FILE_ABS="$(resolve "$ENV_FILE")"
+fi
+
+# ── Deploy state (rollback + history) ─────────────────────────────────────────
+# One line per deploy, appended after a SUCCESSFUL one:
+#     <iso-timestamp> <commit> <branch> <mode>
+# The rollback target is the commit of the previous successful deploy, so the
+# history is the audit trail and the rollback source at once.
+STATE_FILE="$STATE_DIR/$PROJECT.history"
+
+state_init() {
+  [[ "$DRY_RUN" == "yes" ]] && return 0
+  mkdir -p "$STATE_DIR" 2>/dev/null || { err "cannot create state dir $STATE_DIR — rollback history disabled"; return 1; }
+  # The history records what is deployed where: not secret, but not public either.
+  chmod 700 "$STATE_DIR" 2>/dev/null || true
+  return 0
+}
+
+state_record() {   # $1 = commit
+  local commit="$1"
+  [[ "$DRY_RUN" == "yes" ]] && { log "(dry-run) would record deploy of $commit"; return 0; }
+  state_init || return 0
+  printf '%s %s %s %s\n' "$(date +'%FT%T%z')" "$commit" "$BRANCH" "$MODE" >>"$STATE_FILE"
+  # Trim to the last KEEP_HISTORY entries.
+  if [[ "$KEEP_HISTORY" =~ ^[0-9]+$ ]] && [[ "$KEEP_HISTORY" -gt 0 ]]; then
+    local n; n="$(wc -l <"$STATE_FILE" 2>/dev/null || echo 0)"
+    if [[ "$n" -gt "$KEEP_HISTORY" ]]; then
+      tail -n "$KEEP_HISTORY" "$STATE_FILE" >"$STATE_FILE.tmp" && mv "$STATE_FILE.tmp" "$STATE_FILE"
+    fi
+  fi
+}
+
+state_last_commit() {   # commit of the most recent successful deploy
+  [[ -f "$STATE_FILE" ]] || return 1
+  awk 'NF>=2 {c=$2} END {if (c) print c}' "$STATE_FILE"
+}
+
+state_prev_commit() {   # commit of the deploy before the most recent one
+  [[ -f "$STATE_FILE" ]] || return 1
+  awk 'NF>=2 {p=c; c=$2} END {if (p) print p}' "$STATE_FILE"
+}
+
+show_history() {
+  if [[ ! -s "$STATE_FILE" ]]; then
+    log "No deploy history for '$PROJECT' yet ($STATE_FILE)"
+    return 0
+  fi
+  log "Deploy history of '$PROJECT' (most recent last):"
+  local ts commit branch mode subject n=0
+  while read -r ts commit branch mode; do
+    [[ -n "${commit:-}" ]] || continue
+    n=$((n + 1))
+    subject="$(git -C "$REPO_DIR" log -1 --format=%s "$commit" 2>/dev/null || echo '')"
+    log "  $ts  $commit  ${branch:-?}  ${mode:-?}${subject:+  — $subject}"
+  done <"$STATE_FILE"
+  local prev; prev="$(state_prev_commit || true)"
+  [[ -n "$prev" ]] && log "  --rollback target: $prev" || log "  (only one deploy recorded — nothing to roll back to)"
+}
+
+# ── Git checkout (shared by both modes) ───────────────────────────────────────
+# In bare mode the repo is cloned into TARGET_PATH; in docker mode PROJECT_ROOT
+# is expected to be an existing checkout (the compose file lives in it), but a
+# clone is done too when REPO_SSH_URL is set and the dir is empty.
+git_checkout() {   # $1 = ref to check out ("" = origin/$BRANCH)
+  local ref="${1:-}"
+
+  if [[ -n "$REPO_SSH_KEY" ]]; then
+    [[ -f "$REPO_SSH_KEY" ]] || die "SSH key not found: $REPO_SSH_KEY"
+    export GIT_SSH_COMMAND="ssh -i '$REPO_SSH_KEY' -o IdentitiesOnly=yes -o StrictHostKeyChecking=accept-new"
+  fi
+
+  run git config --global --add safe.directory "$REPO_DIR" >/dev/null 2>&1 || true
+
+  if [[ -d "$REPO_DIR/.git" ]]; then
+    if [[ -n "$ref" ]]; then
+      log "Checking out $ref in $REPO_DIR"
+      run git -C "$REPO_DIR" reset --hard "$ref"
+    else
+      log "Repository present: updating in $REPO_DIR"
+      [[ -n "$REPO_SSH_URL" ]] && run git -C "$REPO_DIR" remote set-url origin "$REPO_SSH_URL"
+      run git -C "$REPO_DIR" fetch --prune origin
+      run git -C "$REPO_DIR" checkout "$BRANCH"
+      run git -C "$REPO_DIR" reset --hard "origin/$BRANCH"
+    fi
+  elif [[ -n "$REPO_SSH_URL" ]]; then
+    log "Cloning repository into $REPO_DIR"
+    run mkdir -p "$(dirname "$REPO_DIR")"
+    run git clone --branch "$BRANCH" "$REPO_SSH_URL" "$REPO_DIR"
+    # A rollback into a fresh clone: land on the requested commit, not the tip.
+    # Note the explicit `if`: a bare `[[ … ]] && …` as the last statement would
+    # make this function return 1 whenever $ref is empty, and `set -e` would
+    # abort the deploy right after a perfectly good clone.
+    if [[ -n "$ref" ]]; then
+      run git -C "$REPO_DIR" reset --hard "$ref"
+    fi
+  else
+    die "$REPO_DIR is not a git repository and REPO_SSH_URL is not set in $CONF_FILE"
+  fi
+  return 0
+}
+
+current_commit() {
+  git -C "$REPO_DIR" rev-parse --short HEAD 2>/dev/null || echo "unknown"
+}
+
+# ── Rollback ──────────────────────────────────────────────────────────────────
+# A deploy is not atomic: the code is replaced in-place and then the post-install
+# steps run. When a step fails the tree is already new, so we restore the commit
+# that was live before this run and re-apply whatever makes it serve again
+# (ROLLBACK_CMDS, or a sensible per-mode default). ROLLBACK_DONE guards against
+# rolling back twice (a failure inside the rollback itself).
+ROLLBACK_DONE="no"
+PRE_DEPLOY_COMMIT=""
+# Index in POST_INSTALL/POST_UP of the command that failed, so the default
+# rollback re-runs the ones BEFORE it and never the broken one itself.
+FAILED_STEP_INDEX="-1"
+
+rollback_to() {   # $1 = commit, $2 = reason
+  local target="$1" reason="${2:-}"
+  [[ "$ROLLBACK_DONE" == "yes" ]] && return 0
+  ROLLBACK_DONE="yes"
+
+  err "──────────────────────────────────────────────────────────────"
+  err "ROLLBACK to $target${reason:+  (reason: $reason)}"
+  err "──────────────────────────────────────────────────────────────"
+
+  if ! git -C "$REPO_DIR" rev-parse --verify --quiet "$target^{commit}" >/dev/null 2>&1; then
+    err "rollback target '$target' is not a commit in $REPO_DIR — NOT rolling back."
+    err "  Fix by hand: git -C '$REPO_DIR' reset --hard <good-commit', then re-run the deploy."
+    return 1
+  fi
+
+  if ! run git -C "$REPO_DIR" reset --hard "$target"; then
+    err "could not restore $target — the tree is left as the failed deploy made it."
+    err "  Fix by hand: git -C '$REPO_DIR' reset --hard $target"
+    return 1
+  fi
+  log "Code restored to $target"
+
+  # Re-apply what makes the restored code live again.
+  local -a cmds=()
+  if [[ "${#ROLLBACK_CMDS[@]}" -gt 0 ]]; then
+    cmds=("${ROLLBACK_CMDS[@]}")
+    log "Re-applying ROLLBACK_CMDS (${#cmds[@]} command(s))"
+  elif [[ "$MODE" == "bare" ]]; then
+    # Default: the post-install commands that had already SUCCEEDED this run,
+    # re-applied against the restored code (asset build, cache warmup, …).
+    # Deliberately excluded:
+    #  - the command that just failed, and everything after it: re-running the
+    #    broken step would only fail again and mask the rollback's own result;
+    #  - the 'db:' ones: a migration is not undone by re-running it, and rolling
+    #    the schema back is project-specific — put that in ROLLBACK_CMDS.
+    local entry c i=0
+    for entry in "${POST_INSTALL[@]:-}"; do
+      [[ "$FAILED_STEP_INDEX" -ge 0 && "$i" -ge "$FAILED_STEP_INDEX" ]] && break
+      i=$((i + 1))
+      [[ -z "$entry" ]] && continue
+      cmd_is_db "$entry" && continue
+      c="$(cmd_strip "$entry")"
+      [[ -n "$c" ]] && cmds+=("$c")
+    done
+    if [[ "${#cmds[@]}" -gt 0 ]]; then
+      log "Re-applying the ${#cmds[@]} non-db POST_INSTALL command(s) that had succeeded"
+    else
+      log "No POST_INSTALL command to re-apply (set ROLLBACK_CMDS in $CONF_FILE if the restored code needs one)"
+    fi
+  fi
+
+  local failed=0 cmd
+  if [[ "$MODE" == "bare" ]]; then
+    for cmd in "${cmds[@]:-}"; do
+      [[ -z "$cmd" ]] && continue
+      log "  \$ $cmd"
+      if [[ "$DRY_RUN" == "yes" ]]; then continue; fi
+      ( cd "$REPO_DIR" && eval "$cmd" ) || { err "  rollback command failed: $cmd"; failed=1; }
+    done
+    # Reload nginx so it serves the restored tree (config is unchanged, so a
+    # failure here is the service's problem, not ours).
+    if [[ "$DO_NGINX" == "yes" && "$DRY_RUN" != "yes" ]]; then
+      ${NGINX_SUDO:-} nginx -t >/dev/null 2>&1 && ${NGINX_SUDO:-} systemctl reload nginx >/dev/null 2>&1 \
+        && log "nginx reloaded" || err "could not reload nginx after the rollback — do it by hand."
+    fi
+  else
+    # Docker: the running containers still hold the FAILED image, so the stack is
+    # always rebuilt from the restored sources and brought back up — only then can
+    # ROLLBACK_CMDS run inside a container that has the previous code.
+    log "Rebuilding and restarting the containers from $target"
+    if [[ "$DRY_RUN" != "yes" ]]; then
+      # shellcheck disable=SC2086
+      dc build $BUILD_ARGS || { err "  rollback build failed"; failed=1; }
+      # shellcheck disable=SC2086
+      dc up $UP_FLAGS || { err "  rollback up failed"; failed=1; }
+    fi
+    if [[ "${#cmds[@]}" -gt 0 && "$failed" -eq 0 ]]; then
+      for cmd in "${cmds[@]}"; do
+        [[ -z "$cmd" ]] && continue
+        log "  \$ ($SERVICE) $cmd"
+        [[ "$DRY_RUN" == "yes" ]] && continue
+        dc exec -T "$SERVICE" sh -lc "$cmd" || { err "  rollback command failed: $cmd"; failed=1; }
+      done
+    elif [[ "${#cmds[@]}" -gt 0 ]]; then
+      err "  skipping ROLLBACK_CMDS: the stack did not come back up"
+    fi
+  fi
+
+  if [[ "$failed" -eq 0 ]]; then
+    log "Rollback to $target completed — the previous version is live again."
+  else
+    err "Rollback to $target completed WITH ERRORS — verify the service by hand."
+  fi
+  return 0
+}
+
+# Called on any failure after the code has been replaced.
+fail_and_rollback() {
+  local reason="$1"
+  if [[ "$ROLLBACK" == "yes" && -n "$PRE_DEPLOY_COMMIT" ]]; then
+    rollback_to "$PRE_DEPLOY_COMMIT" "$reason" || true
+  elif [[ -n "$PRE_DEPLOY_COMMIT" ]]; then
+    err "Automatic rollback disabled (--no-rollback / ROLLBACK=\"no\")."
+    err "  The tree is at the FAILED version. Roll back by hand:"
+    err "    $0 $PROJECT --rollback        (or: git -C '$REPO_DIR' reset --hard $PRE_DEPLOY_COMMIT)"
+  fi
+  die "$reason"
+}
+
+# =============================================================================
+#  MODE: bare — app provisioned on the server (nginx + PHP-FPM / systemd)
+# =============================================================================
+deploy_bare() {
+  local rollback_ref="${1:-}"     # non-empty = we are rolling back to this ref
+
+  log "deployer.sh v$DEPLOYER_VERSION — mode: bare"
+  log "Project: $PROJECT (stack: $STACK)"
+  log "Target : $TARGET_PATH  (branch: $BRANCH, owner: $TARGET_USER:$TARGET_GROUP)"
+  log "Writable dirs: ${WRITABLE_DIRS:-<none>}"
+  log "Post-install: ${#POST_INSTALL[@]} command(s)$( [[ $SKIP_DB == yes ]] && echo ' — DB commands skipped (--no-db)' )"
+  log "Verify: ${#VERIFY[@]} command(s) (as $TARGET_USER)"
+  log "Rollback on failure: $ROLLBACK"
+
+  # ── Privilege / permission pre-flight ───────────────────────────────────────
+  # Deploy touches root-only operations: chown to www-data, chmod across the tree,
+  # writing under /opt, `nginx -t` and `systemctl reload`. When run under sudo we
+  # verify *up front* that every one of those will actually be permitted, so the
+  # run fails cleanly before it half-applies instead of dying mid-way.
+  IS_ROOT="no"
+  [[ "$(id -u)" -eq 0 ]] && IS_ROOT="yes"
+
+  if [[ "$IS_ROOT" == "yes" ]]; then
+    log "Running as root (uid 0) — verifying permission prerequisites"
+    local PREFLIGHT_ERRORS=0
+    pf_fail() { err "  ✗ $*"; PREFLIGHT_ERRORS=$((PREFLIGHT_ERRORS + 1)); }
+    pf_ok()   { log "  ✓ $*"; }
+
+    # Permissions are only meaningful if we actually chown/chmod.
+    if [[ "$DO_PERMISSIONS" == "yes" ]]; then
+      # Target user/group must exist, or chown will fail.
+      if id "$TARGET_USER" >/dev/null 2>&1; then
+        pf_ok "user '$TARGET_USER' exists"
+      else
+        pf_fail "target user '$TARGET_USER' does not exist (chown would fail)"
+      fi
+      if getent group "$TARGET_GROUP" >/dev/null 2>&1; then
+        pf_ok "group '$TARGET_GROUP' exists"
+      else
+        pf_fail "target group '$TARGET_GROUP' does not exist (chown would fail)"
+      fi
+    fi
+
+    # Parent of TARGET_PATH must be writable so we can clone / create it.
+    local TARGET_PARENT anc
+    TARGET_PARENT="$(dirname "$TARGET_PATH")"
+    if [[ -d "$TARGET_PARENT" ]]; then
+      if [[ -w "$TARGET_PARENT" ]]; then
+        pf_ok "parent dir writable: $TARGET_PARENT"
+      else
+        pf_fail "parent dir not writable: $TARGET_PARENT"
+      fi
+    else
+      # We create it later with mkdir -p; check its nearest existing ancestor.
+      anc="$TARGET_PARENT"
+      while [[ ! -d "$anc" && "$anc" != "/" ]]; do anc="$(dirname "$anc")"; done
+      if [[ -w "$anc" ]]; then
+        pf_ok "target parent will be created under writable: $anc"
+      else
+        pf_fail "cannot create $TARGET_PARENT — nearest existing dir not writable: $anc"
+      fi
+    fi
+
+    # If the target already exists, it (and the dirs we chmod) must be ours to write.
+    local d p
+    if [[ -e "$TARGET_PATH" ]]; then
+      if [[ -w "$TARGET_PATH" ]]; then
+        pf_ok "target writable: $TARGET_PATH"
+      else
+        pf_fail "target exists but is not writable: $TARGET_PATH"
+      fi
+      if [[ "$DO_PERMISSIONS" == "yes" ]]; then
+        for d in $WRITABLE_DIRS; do
+          p="$TARGET_PATH/$d"
+          [[ -e "$p" ]] || continue
+          if [[ -w "$p" ]]; then pf_ok "writable: $p"; else pf_fail "not writable (chmod/chown would fail): $p"; fi
+        done
+      fi
+    fi
+
+    # The state dir must be writable, or we cannot record/roll back.
+    if state_init; then
+      pf_ok "deploy state dir writable: $STATE_DIR"
+    else
+      pf_fail "deploy state dir not writable: $STATE_DIR (no rollback history)"
+    fi
+
+    # SSH deploy key must be readable and privately-permissioned.
+    local key_mode
+    if [[ -n "$REPO_SSH_KEY" ]]; then
+      if [[ -r "$REPO_SSH_KEY" ]]; then
+        key_mode="$(stat -c '%a' "$REPO_SSH_KEY" 2>/dev/null || echo '?')"
+        if [[ "$key_mode" == "400" || "$key_mode" == "600" ]]; then
+          pf_ok "SSH key readable, mode $key_mode: $REPO_SSH_KEY"
+        else
+          pf_ok "SSH key readable: $REPO_SSH_KEY (mode $key_mode — ssh may refuse if group/other-readable)"
+        fi
+      else
+        pf_fail "SSH key not readable: $REPO_SSH_KEY"
+      fi
+    fi
+
+    # Binaries the enabled steps need must be on PATH.
+    need_bin() { command -v "$1" >/dev/null 2>&1 && pf_ok "found: $1" || pf_fail "required command not found: $1"; }
+    need_bin git
+    [[ "$DO_COMPOSER" == "yes" ]] && need_bin composer
+    # Post-install: check the leading binary of each command is on PATH (skipping
+    # db-tagged commands when --no-db, since they won't run).
+    local entry
+    for entry in "${POST_INSTALL[@]:-}"; do
+      [[ -z "$entry" ]] && continue
+      if cmd_is_db "$entry" && [[ "$SKIP_DB" == "yes" ]]; then continue; fi
+      read -r -a _pi_words <<< "$(cmd_strip "$entry")"
+      [[ -n "${_pi_words[0]:-}" ]] && need_bin "${_pi_words[0]}"
+    done
+    # Verification: check the leading binary of each VERIFY command too.
+    for entry in "${VERIFY[@]:-}"; do
+      [[ -z "$entry" ]] && continue
+      read -r -a _v_words <<< "$entry"
+      [[ -n "${_v_words[0]:-}" ]] && need_bin "${_v_words[0]}"
+    done
+    if [[ "$DO_NGINX" == "yes" ]]; then
+      need_bin nginx
+      # We reload via systemctl, falling back to `nginx -s reload`. At least one
+      # path must be viable, and if the systemd unit exists it must be loadable.
+      if command -v systemctl >/dev/null 2>&1; then
+        pf_ok "found: systemctl"
+        if systemctl list-unit-files nginx.service >/dev/null 2>&1 \
+           && systemctl status nginx >/dev/null 2>&1; then
+          pf_ok "nginx.service is manageable"
+        elif systemctl is-enabled nginx >/dev/null 2>&1; then
+          pf_ok "nginx.service present (enabled)"
+        else
+          # Not fatal: `nginx -s reload` fallback can still work.
+          err "  ! nginx.service not clearly manageable — will fall back to 'nginx -s reload' if needed"
+          err "    Fix: ensure the unit exists ('systemctl status nginx'); unmask/enable with 'systemctl unmask nginx && systemctl enable --now nginx'."
+        fi
+      else
+        err "  ! systemctl not found — nginx will be reloaded via 'nginx -s reload'"
+      fi
+    fi
+    [[ "$DO_PERMISSIONS" == "yes" ]] && { need_bin chown; need_bin chmod; need_bin find; }
+
+    if [[ "$PREFLIGHT_ERRORS" -gt 0 ]]; then
+      die "permission pre-flight failed with $PREFLIGHT_ERRORS problem(s) — aborting before any change"
+    fi
+    log "Permission pre-flight passed"
+  else
+    # Not root: only warn about the steps that will need privileges.
+    local NEEDS_ROOT=() r
+    [[ "$DO_PERMISSIONS" == "yes" ]] && NEEDS_ROOT+=("chown/chmod to $TARGET_USER:$TARGET_GROUP")
+    [[ "$DO_NGINX"       == "yes" ]] && NEEDS_ROOT+=("nginx reload")
+    [[ ! -w "$(dirname "$TARGET_PATH")" ]] && NEEDS_ROOT+=("writing under $(dirname "$TARGET_PATH")")
+    if [[ "${#NEEDS_ROOT[@]}" -gt 0 ]]; then
+      err "Not running as root — these steps will likely fail; re-run with sudo:"
+      for r in "${NEEDS_ROOT[@]}"; do err "  - $r"; done
+      if [[ "$DO_NGINX" == "yes" ]] && ! command -v sudo >/dev/null 2>&1; then
+        err "  (note: 'sudo' is not installed either — nginx reload cannot be escalated; run the whole deploy as root)"
+      fi
+    fi
+  fi
+
+  # ── SSH pre-flight ──────────────────────────────────────────────────────────
+  if [[ -n "$REPO_SSH_KEY" && "$DO_GIT_PULL" != "no" && -z "$rollback_ref" ]]; then
+    [[ -f "$REPO_SSH_KEY" ]] || die "SSH key not found: $REPO_SSH_KEY"
+    log "Testing SSH access to github.com"
+    local SSH_RC=0
+    set +e
+    ssh -i "$REPO_SSH_KEY" -o IdentitiesOnly=yes -o StrictHostKeyChecking=accept-new -T git@github.com >/dev/null 2>&1
+    SSH_RC=$?
+    set -e
+    # github returns 1 on a successful auth ("Hi <user>! You've successfully…").
+    [[ "$SSH_RC" -eq 0 || "$SSH_RC" -eq 1 ]] || die "SSH test to github.com failed (exit $SSH_RC)"
+  fi
+
+  # ── Record the live commit BEFORE touching anything ─────────────────────────
+  # This is the rollback anchor: the version currently serving traffic.
+  if [[ -d "$TARGET_PATH/.git" ]]; then
+    PRE_DEPLOY_COMMIT="$(current_commit)"
+    log "Currently deployed commit: $PRE_DEPLOY_COMMIT"
+  else
+    log "No checkout yet in $TARGET_PATH — first deploy, nothing to roll back to"
+  fi
+
+  # ── Update / clone repository ───────────────────────────────────────────────
+  if [[ -n "$rollback_ref" ]]; then
+    git_checkout "$rollback_ref"
+  elif [[ "$SKIP_GIT" == "yes" ]]; then
+    log "--no-git: using the code already in $TARGET_PATH"
+  else
+    git_checkout ""
+  fi
+
+  local CURRENT_COMMIT
+  CURRENT_COMMIT="$(current_commit)"
+  log "Checkout at commit $CURRENT_COMMIT"
+
+  # ── Runtime directories ─────────────────────────────────────────────────────
+  # These dirs are git-ignored (storage/ and friends), so a fresh clone/reset does
+  # not contain them. Create them BEFORE post-install so the migration can open the
+  # SQLite file (SQLite needs a writable *directory* to create/lock the DB), and
+  # hand them to TARGET_USER up front.
+  local d dir
+  if [[ -n "$RUNTIME_DIRS" ]]; then
+    log "Ensuring runtime directories exist: $RUNTIME_DIRS"
+    for d in $RUNTIME_DIRS; do
+      dir="$TARGET_PATH/$d"
+      if [[ ! -d "$dir" ]]; then
+        run mkdir -p "$dir" || fail_and_rollback "could not create runtime dir: $dir"
+        log "  created $dir"
+      fi
+      if [[ "$DO_PERMISSIONS" == "yes" && "$DRY_RUN" != "yes" ]]; then
+        chown "$TARGET_USER:$TARGET_GROUP" "$dir" 2>/dev/null \
+          || err "  could not chown $dir to $TARGET_USER:$TARGET_GROUP (need root?)"
+        chmod 750 "$dir" 2>/dev/null || true   # owner+group only (final perms re-applied later)
+      fi
+    done
+  fi
+
+  # ── Composer ────────────────────────────────────────────────────────────────
+  if [[ "$DO_COMPOSER" == "yes" ]]; then
+    if [[ -f "$TARGET_PATH/composer.json" ]]; then
+      log "composer install ($COMPOSER_FLAGS)"
+      if [[ "$DRY_RUN" != "yes" ]]; then
+        # COMPOSER_ALLOW_SUPERUSER silences composer's root warning during deploy.
+        # shellcheck disable=SC2086
+        ( cd "$TARGET_PATH" && COMPOSER_ALLOW_SUPERUSER=1 composer install $COMPOSER_FLAGS ) \
+          || fail_and_rollback "composer install failed"
+      fi
+    else
+      log "No composer.json — skipping composer install"
+    fi
+  fi
+
+  # ── Post-install commands ───────────────────────────────────────────────────
+  # Run each configured command inside TARGET_PATH, in order. Entries tagged "db:"
+  # touch the database (e.g. the schema migration — the app never migrates at
+  # runtime); `--no-db` skips exactly those for a code-only update.
+  local entry cmd pi_index=0
+  if [[ "${#POST_INSTALL[@]}" -gt 0 ]]; then
+    [[ "$SKIP_DB" == "yes" ]] && log "--no-db: DB-touching post-install commands will be skipped"
+    log "Running post-install commands"
+    for entry in "${POST_INSTALL[@]}"; do
+      FAILED_STEP_INDEX="$pi_index"      # used by the rollback if this one fails
+      pi_index=$((pi_index + 1))
+      [[ -z "$entry" ]] && continue
+      cmd="$(cmd_strip "$entry")"
+      [[ -z "$cmd" ]] && continue
+      if cmd_is_db "$entry" && [[ "$SKIP_DB" == "yes" ]]; then
+        log "  (skip, --no-db) $cmd"
+        continue
+      fi
+      log "  \$ $cmd"
+      [[ "$DRY_RUN" == "yes" ]] && continue
+      if ! ( cd "$TARGET_PATH" && eval "$cmd" ); then
+        fail_and_rollback "post-install command failed: $cmd
+  Fix: run it manually in $TARGET_PATH to see the error, correct it, then re-run
+  the deploy — or remove/adjust it in POST_INSTALL in $CONF_FILE."
+      fi
+    done
+    # All of them passed: a later failure (VERIFY, nginx) may re-apply them all.
+    FAILED_STEP_INDEX="-1"
+  fi
+
+  # ── Filesystem permissions ──────────────────────────────────────────────────
+  if [[ "$DO_PERMISSIONS" == "yes" ]]; then
+    # Directories that must be writable by the web-server user.
+    # Owner+group get access, "other" gets nothing: these dirs (DB, sessions, mail
+    # log, packages, vendor) are NOT web-served, so world-read is needless exposure.
+    # Dirs 750, files 640, owned by the web-server user.
+    perm_dir() {
+      local d="$1"
+      [[ -d "$d" ]] || { log "  (skip, missing: $d)"; return; }
+      log "  grant $TARGET_USER:$TARGET_GROUP access on $d (dirs 750, files 640)"
+      [[ "$DRY_RUN" == "yes" ]] && return
+      chown -R "$TARGET_USER:$TARGET_GROUP" "$d"
+      find "$d" -type d -exec chmod 750 {} \;
+      find "$d" -type f -exec chmod 640 {} \;
+    }
+    if [[ -z "$WRITABLE_DIRS" ]]; then
+      log "No writable dirs configured for stack '$STACK' — skipping permissions"
+    else
+      log "Applying filesystem permissions to: $WRITABLE_DIRS"
+      # These dirs (e.g. php-nginx's storage/ — DB, sessions, mail log, uploaded
+      # packages) must be writable by the web-server user or the app silently fails.
+      for d in $WRITABLE_DIRS; do
+        perm_dir "$TARGET_PATH/$d"
+      done
+    fi
+  fi
+
+  # ── Verification (run as TARGET_USER, after permissions) ────────────────────
+  # These run as the web-server user so they validate what the app will actually
+  # see — e.g. testenv.php confirming storage/ is writable by www-data.
+  if [[ "${#VERIFY[@]}" -gt 0 ]]; then
+    # Run one shell command line in TARGET_PATH as $TARGET_USER: prefer runuser,
+    # then sudo -u; if already that user (or can't switch) run it directly.
+    run_verify() {
+      local script="cd '$TARGET_PATH' && $1"
+      if [[ "$(id -un)" == "$TARGET_USER" ]]; then
+        bash -c "$script"
+      elif [[ "$IS_ROOT" == "yes" ]] && command -v runuser >/dev/null 2>&1; then
+        runuser -u "$TARGET_USER" -- bash -c "$script"
+      elif command -v sudo >/dev/null 2>&1; then
+        sudo -u "$TARGET_USER" bash -c "$script"
+      else
+        err "cannot switch to '$TARGET_USER' (no runuser/sudo) — running verification as $(id -un)"
+        bash -c "$script"
+      fi
+    }
+    log "Running verification as $TARGET_USER"
+    for entry in "${VERIFY[@]}"; do
+      [[ -z "$entry" ]] && continue
+      log "  \$ ($TARGET_USER) $entry"
+      [[ "$DRY_RUN" == "yes" ]] && continue
+      if ! run_verify "$entry"; then
+        fail_and_rollback "verification failed as $TARGET_USER: $entry
+  The app's runtime user cannot satisfy this check. Fix what it reports (often a
+  permission the previous step didn't cover), then re-run the deploy."
+      fi
+    done
+  fi
+
+  # ── Nginx ───────────────────────────────────────────────────────────────────
+  if [[ "$DO_NGINX" == "yes" ]]; then
+    # `nginx -t` and reloading the service are root-only. Pick how to run them:
+    # already root → run directly; otherwise use sudo if available; else stop with
+    # a clear hint rather than emitting a confusing permission-denied.
+    if [[ "$IS_ROOT" == "yes" ]]; then
+      NGINX_SUDO=""
+    elif command -v sudo >/dev/null 2>&1; then
+      NGINX_SUDO="sudo"
+      log "Not root — using sudo for nginx operations"
+    else
+      fail_and_rollback "nginx reload needs root privileges. Fix: re-run the deploy with 'sudo $0 $PROJECT', or set DO_NGINX=\"no\" in $CONF_FILE and reload nginx manually."
+    fi
+
+    # The vhost must exist before we lean on it.
+    if [[ -n "$NGINX_VHOST" && ! -e "$NGINX_VHOST" ]]; then
+      err "Configured NGINX_VHOST does not exist: $NGINX_VHOST"
+      err "  Fix: create/enable the vhost, e.g. 'ln -s /etc/nginx/sites-available/$(basename "$NGINX_VHOST") $NGINX_VHOST', or correct NGINX_VHOST in $CONF_FILE."
+    fi
+
+    log "Testing nginx configuration"
+    if [[ "$DRY_RUN" != "yes" ]] && ! $NGINX_SUDO nginx -t; then
+      err "nginx configuration test failed — NOT reloading (a bad config would take the site down)."
+      err "  The 'nginx -t' output above names the offending file and line. Common fixes:"
+      err "  - Fix the syntax/directive it points to, then re-run this deploy."
+      err "  - A path in the vhost (root, ssl_certificate, include) may be missing after the pull — check it points at $TARGET_PATH."
+      err "  - If a cert/socket is not ready yet, provision it first, then reload."
+      fail_and_rollback "aborting: nginx config invalid"
+    fi
+
+    log "Reloading nginx"
+    if [[ "$DRY_RUN" != "yes" ]]; then
+      if $NGINX_SUDO systemctl reload nginx; then
+        log "nginx reloaded"
+      else
+        err "systemctl reload nginx failed (config is valid, so the service itself is the problem)."
+        err "  Diagnose: '$NGINX_SUDO systemctl status nginx' and '$NGINX_SUDO journalctl -xeu nginx'. Likely causes / fixes:"
+        err "  - Service not running: start it with '$NGINX_SUDO systemctl start nginx' (reload only works on a running service)."
+        err "  - Unit masked/disabled: '$NGINX_SUDO systemctl unmask nginx && $NGINX_SUDO systemctl enable --now nginx'."
+        err "  - No systemd (container/minimal host): reload directly with '$NGINX_SUDO nginx -s reload'."
+        # Last-resort fallback: try a plain signal reload if the binary supports it.
+        if $NGINX_SUDO nginx -s reload 2>/dev/null; then
+          log "nginx reloaded via 'nginx -s reload' fallback"
+        else
+          fail_and_rollback "aborting: could not reload nginx"
+        fi
+      fi
+    fi
+  fi
+
+  # ── HTTP checks from outside (optional, both modes) ──────────────────────────
+  http_checks || fail_and_rollback "HTTP check failed"
+
+  DEPLOYED_COMMIT="$CURRENT_COMMIT"
+
+  # ── Notification email (optional) ───────────────────────────────────────────
+  if [[ "$DO_EMAIL" == "yes" ]]; then
+    if [[ -x "$SEND_EMAIL_BIN" ]]; then
+      log "Sending deploy notification"
+      [[ "$DRY_RUN" == "yes" ]] || "$SEND_EMAIL_BIN" "$PROJECT" "${SITE_URL:-}" || err "deploy notification email failed"
+    else
+      err "DO_EMAIL=yes but $SEND_EMAIL_BIN is not executable — skipping notification"
+    fi
+  fi
+
+  # Explicit: every failure above already exited via fail_and_rollback, so
+  # reaching here means success. Without it the function's status would be that
+  # of whatever ran last, and `set -e` would abort on a harmless false.
+  return 0
+}
+
+# =============================================================================
+#  MODE: docker — app in containers (Docker Compose)
+# =============================================================================
+# Detect 'docker compose' (v2) or 'docker-compose' (v1).
+detect_compose() {
+  if docker compose version >/dev/null 2>&1; then
+    DC=(docker compose)
+  elif command -v docker-compose >/dev/null 2>&1; then
+    DC=(docker-compose)
+  else
+    die "Docker Compose not found: install Docker (with the compose plugin) or docker-compose."
+  fi
+}
+
+deploy_docker() {
+  local rollback_ref="${1:-}"
+
+  log "deployer.sh v$DEPLOYER_VERSION — mode: docker"
+  log "Project     : $PROJECT"
+  log "Project root: $PROJECT_ROOT"
+  log "Compose file: $COMPOSE_FILE_ABS"
+  log "Service     : $SERVICE   (env: $ENV_FILE_ABS)"
+  log "Build       : $DO_BUILD   Git pull: $DO_GIT_PULL"
+  log "POST_UP     : ${#POST_UP[@]} command(s)$( [[ $SKIP_DB == yes ]] && echo ' — DB commands skipped (--no-db)' )"
+  log "Healthcheck : ${#HEALTHCHECK[@]} in-container, ${#HTTP_CHECK[@]} HTTP"
+  log "Rollback on failure: $ROLLBACK"
+
+  # ── Pre-flight ──────────────────────────────────────────────────────────────
+  command -v docker >/dev/null 2>&1 || die "docker not found on PATH."
+  detect_compose
+  docker info >/dev/null 2>&1 || die "the Docker daemon is not responding (started? does the user have permission?)."
+  command -v git >/dev/null 2>&1 || die "git not found on PATH."
+
+  [[ -d "$PROJECT_ROOT" ]] || die "PROJECT_ROOT does not exist: $PROJECT_ROOT
+  Fix: clone the project there first (or set REPO_SSH_URL in $CONF_FILE so the deploy can clone it), then re-run."
+  [[ -f "$COMPOSE_FILE_ABS" ]] || die "COMPOSE_FILE not found: $COMPOSE_FILE_ABS
+  Fix: correct COMPOSE_FILE in $CONF_FILE (relative paths resolve from PROJECT_ROOT=$PROJECT_ROOT)."
+
+  # env file: required unless the config says otherwise.
+  if [[ ! -f "$ENV_FILE_ABS" ]]; then
+    if [[ "$ENV_FILE_REQUIRED" == "yes" ]]; then
+      err "env file missing: $ENV_FILE_ABS"
+      die "Create it (e.g. 'cp $PROJECT_ROOT/.env.production.example $ENV_FILE_ABS' and fill in the secrets), or set ENV_FILE_REQUIRED=\"no\" in $CONF_FILE."
+    fi
+    log "env file absent ($ENV_FILE_ABS) and not required — compose will run without --env-file"
+  fi
+
+  # Pre-flight the leading binary of the HTTP checks (curl), like bare does.
+  if [[ "${#HTTP_CHECK[@]}" -gt 0 ]]; then
+    command -v curl >/dev/null 2>&1 || die "HTTP_CHECK is configured but curl is not on PATH — install curl or empty HTTP_CHECK in $CONF_FILE."
+  fi
+
+  # External network: create it when declared and missing (idempotent).
+  if [[ -n "$DOCKER_NETWORK" ]]; then
+    if docker network inspect "$DOCKER_NETWORK" >/dev/null 2>&1; then
+      log "External network present: $DOCKER_NETWORK"
+    else
+      log "Creating the external network: $DOCKER_NETWORK"
+      run docker network create "$DOCKER_NETWORK" >/dev/null
+    fi
+  fi
+
+  # Common compose args (file + project name + env). Defined as a global so the
+  # rollback path can reuse dc().
+  COMPOSE_ARGS=(-f "$COMPOSE_FILE_ABS")
+  [[ -n "$COMPOSE_PROJECT_NAME" ]] && COMPOSE_ARGS+=(-p "$COMPOSE_PROJECT_NAME")
+  # Explicit env-file so 'up'/'build' see the same variables even from outside
+  # the compose file's directory.
+  [[ -f "$ENV_FILE_ABS" ]] && COMPOSE_ARGS+=(--env-file "$ENV_FILE_ABS")
+
+  # ── Record the live commit BEFORE touching anything ─────────────────────────
+  if [[ -d "$PROJECT_ROOT/.git" ]]; then
+    PRE_DEPLOY_COMMIT="$(current_commit)"
+    log "Currently deployed commit: $PRE_DEPLOY_COMMIT"
+  else
+    log "$PROJECT_ROOT is not a git checkout — no commit to roll back to"
+  fi
+
+  # ── Git checkout ────────────────────────────────────────────────────────────
+  if [[ -n "$rollback_ref" ]]; then
+    git_checkout "$rollback_ref"
+  elif [[ "$DO_GIT_PULL" == "yes" ]]; then
+    if [[ -d "$PROJECT_ROOT/.git" || -n "$REPO_SSH_URL" ]]; then
+      git_checkout ""
+    else
+      err "DO_GIT_PULL=yes but $PROJECT_ROOT is not a git repo and REPO_SSH_URL is unset — skipping the pull."
+    fi
+  else
+    log "Git pull disabled — using the code already in $PROJECT_ROOT"
+  fi
+
+  local CURRENT_COMMIT
+  CURRENT_COMMIT="$(current_commit)"
+  [[ "$CURRENT_COMMIT" != "unknown" ]] && log "Checkout at commit $CURRENT_COMMIT"
+
+  # ── Build ───────────────────────────────────────────────────────────────────
+  if [[ "$DO_BUILD" == "yes" ]]; then
+    log "Building the image"
+    if [[ "$DRY_RUN" != "yes" ]]; then
+      # shellcheck disable=SC2086
+      dc build $BUILD_ARGS || fail_and_rollback "image build failed
+  Fix: read the build output above; run it by hand with
+  'docker compose -f $COMPOSE_FILE_ABS build' to iterate."
+    else
+      log "  (dry-run) compose build $BUILD_ARGS"
+    fi
+  else
+    log "--no-build: skipping the image build"
+  fi
+
+  # ── Up ──────────────────────────────────────────────────────────────────────
+  log "Starting the containers (up $UP_FLAGS)"
+  if [[ "$DRY_RUN" != "yes" ]]; then
+    # shellcheck disable=SC2086
+    dc up $UP_FLAGS || fail_and_rollback "'compose up' failed
+  Fix: check the logs with 'docker compose -f $COMPOSE_FILE_ABS logs $SERVICE'."
+  else
+    log "  (dry-run) compose up $UP_FLAGS"
+  fi
+
+  # ── Post-up (commands in the container) ─────────────────────────────────────
+  local entry cmd pu_index=0
+  if [[ "${#POST_UP[@]}" -gt 0 ]]; then
+    [[ "$SKIP_DB" == "yes" ]] && log "--no-db: the 'db:'-tagged POST_UP commands will be skipped"
+    log "Running post-up commands in '$SERVICE'"
+    for entry in "${POST_UP[@]}"; do
+      FAILED_STEP_INDEX="$pu_index"      # used by the rollback if this one fails
+      pu_index=$((pu_index + 1))
+      [[ -z "$entry" ]] && continue
+      cmd="$(cmd_strip "$entry")"
+      [[ -z "$cmd" ]] && continue
+      if cmd_is_db "$entry" && [[ "$SKIP_DB" == "yes" ]]; then
+        log "  (skip, --no-db) $cmd"
+        continue
+      fi
+      log "  \$ ($SERVICE) $cmd"
+      [[ "$DRY_RUN" == "yes" ]] && continue
+      if ! dc exec -T "$SERVICE" sh -lc "$cmd"; then
+        fail_and_rollback "post-up command failed: $cmd
+  Fix: run it by hand with 'docker compose -f $COMPOSE_FILE_ABS exec $SERVICE sh -lc \"$cmd\"'
+  to see the error, correct it, then re-run the deploy — or adjust POST_UP in $CONF_FILE."
+      fi
+    done
+    # All of them passed: a later failure (healthcheck) may re-apply them all.
+    FAILED_STEP_INDEX="-1"
+  fi
+
+  # ── Healthcheck (in the container) ──────────────────────────────────────────
+  if [[ "${#HEALTHCHECK[@]}" -gt 0 ]]; then
+    log "Healthcheck in '$SERVICE'"
+    for entry in "${HEALTHCHECK[@]}"; do
+      [[ -z "$entry" ]] && continue
+      log "  \$ ($SERVICE) $entry"
+      [[ "$DRY_RUN" == "yes" ]] && continue
+      if ! dc exec -T "$SERVICE" sh -lc "$entry"; then
+        fail_and_rollback "healthcheck failed: $entry
+  The container is up but the check does not pass. Look at the logs:
+  'docker compose -f $COMPOSE_FILE_ABS logs $SERVICE'."
+      fi
+    done
+  fi
+
+  # ── HTTP checks from outside the container ──────────────────────────────────
+  http_checks || fail_and_rollback "HTTP check failed"
+
+  DEPLOYED_COMMIT="$CURRENT_COMMIT"
+
+  # ── Prune dangling images (optional) ────────────────────────────────────────
+  if [[ "$PRUNE_AFTER" == "yes" ]]; then
+    log "Pruning dangling images (docker image prune -f)"
+    [[ "$DRY_RUN" == "yes" ]] || docker image prune -f >/dev/null || true
+  fi
+
+  # Explicit, for the same reason as deploy_bare: reaching here means success.
+  return 0
+}
+
+# compose wrapper — global so both deploy_docker and rollback_to can use it.
+dc() { "${DC[@]}" "${COMPOSE_ARGS[@]}" "$@"; }
+
+# ── HTTP checks (both modes) ──────────────────────────────────────────────────
+# Fetch each URL from the HOST: this is what an in-container check cannot prove —
+# that the published port / reverse proxy / TLS actually serve the app. Retried,
+# because the process may still be booting when the deploy step returns.
+http_checks() {
+  [[ "${#HTTP_CHECK[@]}" -eq 0 ]] && return 0
+  if [[ "$DRY_RUN" == "yes" ]]; then
+    log "(dry-run) would run ${#HTTP_CHECK[@]} HTTP check(s)"
+    return 0
+  fi
+  if ! command -v curl >/dev/null 2>&1; then
+    err "HTTP_CHECK is configured but curl is not on PATH — skipping the HTTP checks."
+    return 0
+  fi
+  log "HTTP checks from the host (${#HTTP_CHECK[@]})"
+  local entry url want got attempt ok
+  for entry in "${HTTP_CHECK[@]}"; do
+    [[ -z "$entry" ]] && continue
+    read -r url want <<<"$entry"
+    want="${want:-200}"
+    [[ -n "$url" ]] || continue
+    ok="no"
+    for ((attempt = 1; attempt <= HTTP_CHECK_RETRIES; attempt++)); do
+      got="$(curl -sS -o /dev/null -w '%{http_code}' --max-time 10 "$url" 2>/dev/null || echo "000")"
+      if [[ "$got" == "$want" ]]; then
+        log "  ✓ $url -> $got"
+        ok="yes"
+        break
+      fi
+      if [[ "$attempt" -lt "$HTTP_CHECK_RETRIES" ]]; then
+        log "  … $url -> $got (want $want), retry $attempt/$HTTP_CHECK_RETRIES in ${HTTP_CHECK_DELAY}s"
+        sleep "$HTTP_CHECK_DELAY"
+      fi
+    done
+    if [[ "$ok" != "yes" ]]; then
+      err "  ✗ $url -> $got (expected $want) after $HTTP_CHECK_RETRIES attempt(s)"
+      err "    The service is not reachable from the host. Check the published port /"
+      err "    the reverse proxy vhost / TLS, and the app logs."
+      return 1
+    fi
+  done
+  return 0
+}
+
+# =============================================================================
+#  Dispatch
+# =============================================================================
+if [[ "$SHOW_HISTORY" == "yes" ]]; then
+  show_history
+  [[ "$ACTION" == "deploy" ]] && exit 0
+fi
+
+DEPLOYED_COMMIT=""
+ROLLBACK_REF=""
+
+if [[ "$ACTION" == "rollback" ]]; then
+  ROLLBACK_REF="$(state_prev_commit || true)"
+  if [[ -z "$ROLLBACK_REF" ]]; then
+    err "no previous deploy recorded for '$PROJECT' — nothing to roll back to."
+    err "  History file: $STATE_FILE"
+    err "  Fix: roll back by hand with 'git -C \"$REPO_DIR\" reset --hard <commit>' and re-run the deploy,"
+    err "  or check the history with '$0 $PROJECT --history'."
+    exit 1
+  fi
+  log "=== ROLLBACK of '$PROJECT' to $ROLLBACK_REF (previous successful deploy) ==="
+  # A rollback deploys an older commit: never fetch, and don't roll the rollback
+  # back — a failure here is reported and left for the operator.
+  SKIP_GIT="yes"
+  DO_GIT_PULL="no"
+  ROLLBACK="no"
+fi
+
+[[ "$DRY_RUN" == "yes" ]] && log "DRY RUN — no change will be made"
+
+if [[ "$MODE" == "bare" ]]; then
+  deploy_bare "$ROLLBACK_REF"
+else
+  deploy_docker "$ROLLBACK_REF"
+fi
+
+if [[ "$ACTION" == "rollback" ]]; then
+  log "=== Rollback of '$PROJECT' completed ($DEPLOYED_COMMIT) ==="
+  # Record it: the rolled-back version is now the live one, so a further
+  # --rollback goes one step further back rather than returning to the bad commit.
+  state_record "$DEPLOYED_COMMIT"
+else
+  log "=== Deploy of '$PROJECT' completed ($DEPLOYED_COMMIT) ==="
+  state_record "$DEPLOYED_COMMIT"
+fi
+[[ -n "$SITE_URL" ]] && log "Site: $SITE_URL"
+exit 0

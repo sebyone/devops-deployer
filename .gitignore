@@ -1,0 +1,12 @@
+# Deploy history / rollback state written by deployer.sh on the server.
+.state/
+
+# Project configs live in the projects' own repositories: this repository (the
+# canonical copy of the tool) tracks only the templates.
+conf/*.dep
+conf/*.ddep
+!conf/example.dep
+!conf/example.ddep
+
+# Backup left behind by `deployer.sh --update`.
+deployer.sh.bak

@@ -1,12 +1,16 @@
 # =============================================================================
-# Template .dep — copia questo file in conf/<progetto>.dep e adattalo.
+# Template .dep — MODE bare: app installata sul server (nginx + PHP-FPM/systemd).
+# Copia questo file in conf/<progetto>.dep e adattalo.
 #
-#     ./deploy.sh <progetto>            deploy completo
-#     ./deploy.sh <progetto> --no-db    solo codice/asset: salta i comandi 'db:'
+#     ./deployer.sh <progetto>              deploy completo
+#     ./deployer.sh <progetto> --no-db      solo codice/asset: salta i 'db:'
+#     ./deployer.sh <progetto> --rollback   torna al deploy precedente
+#     ./deployer.sh <progetto> --dry-run    mostra i passi, non cambia nulla
 #
 # Ogni riga è KEY=value (bash, niente spazi attorno a '='): il file è `source`d
-# da deploy.sh. Obbligatori: solo REPO_SSH_URL e TARGET_PATH; ogni passo si
-# spegne con il suo DO_*="no". Cosa NON impostato eredita i default dello STACK.
+# da deployer.sh. L'estensione .dep seleziona la modalità bare. Obbligatori: solo
+# REPO_SSH_URL e TARGET_PATH; ogni passo si spegne con il suo DO_*="no". Cosa NON
+# impostato eredita i default dello STACK.
 # =============================================================================
 
 # --- Stack -------------------------------------------------------------------
@@ -51,10 +55,34 @@ POST_INSTALL=(
 
 # --- Verifica (in TARGET_PATH, come TARGET_USER, dopo i permessi) ------------
 # Girano come utente del web server: validano ciò che vedrà l'app viva. È il
-# posto per il self-test del progetto.
+# posto per il self-test del progetto. Un fallimento aborta (e fa rollback).
 VERIFY=(
   # "php tools/testenv.php --no-mail"
 )
+
+# --- Verifica HTTP dall'esterno (facoltativa) --------------------------------
+# Fatte dall'HOST con curl, dopo il reload di nginx: provano che il sito risponde
+# davvero attraverso vhost e TLS, cosa che un check interno non può dimostrare.
+# Formato: "<url>" oppure "<url> <status-atteso>" (default 200).
+HTTP_CHECK=(
+  # "https://progetto.example.com/ 200"
+)
+# HTTP_CHECK_RETRIES="10"          # tentativi per URL
+# HTTP_CHECK_DELAY="3"             # secondi tra i tentativi
+
+# --- Rollback ----------------------------------------------------------------
+# ROLLBACK="yes" (default): se un passo dopo il checkout fallisce, il codice
+# viene riportato al commit che era in produzione e i comandi di ripristino
+# rieseguiti. Con "no" l'albero resta alla versione fallita.
+# ROLLBACK="yes"
+# I comandi che rimettono in servizio il codice ripristinato. Se vuoto, vengono
+# rieseguiti i POST_INSTALL NON marcati 'db:' (le migrazioni non si annullano
+# rieseguendole: metti qui l'eventuale rollback dello schema).
+ROLLBACK_CMDS=(
+  # "php artisan migrate:rollback --force --step=1"
+  # "php artisan config:cache"
+)
+# KEEP_HISTORY="10"                # quanti deploy ricordare (--history)
 
 # --- nginx / sito ------------------------------------------------------------
 # Il vhost NON viene scritto dal deploy: si installa una volta sul server.

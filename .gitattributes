@@ -1,0 +1,8 @@
+# The tool runs on Debian: CRLF in a bash script makes the shebang fail with
+# "bad interpreter: /usr/bin/env bash^M", and a `source`d config with CRLF sets
+# variables with a trailing carriage return. Force LF regardless of the platform
+# the commit is made from.
+*.sh    text eol=lf
+*.dep   text eol=lf
+*.ddep  text eol=lf
+*.md    text eol=lf

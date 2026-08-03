@@ -1,0 +1,85 @@
+# =============================================================================
+# Template .ddep — MODE docker: app in container (Docker Compose).
+# Copia questo file in conf/<progetto>.ddep e adattalo.
+#
+#     ./deployer.sh <progetto>               deploy completo (build + up + post-up)
+#     ./deployer.sh <progetto> --no-build    riavvia senza ricostruire l'immagine
+#     ./deployer.sh <progetto> --no-db       salta i POST_UP marcati 'db:'
+#     ./deployer.sh <progetto> --no-git      usa il codice locale, senza fetch
+#     ./deployer.sh <progetto> --rollback    torna al deploy precedente
+#
+# Ogni riga è KEY=value (bash, niente spazi attorno a '='). Il file è `source`d
+# da deployer.sh; l'estensione .ddep seleziona la modalità docker. Obbligatori:
+# PROJECT_ROOT, SERVICE e un COMPOSE_FILE esistente.
+# =============================================================================
+
+# --- Project root (OBBLIGATORIO) ---------------------------------------------
+# Percorso ASSOLUTO del checkout del progetto sul server: da qui si risolvono
+# COMPOSE_FILE ed ENV_FILE relativi, e qui viene fatto il git checkout.
+# Deve essere assoluto: la v1 lo indovinava come "3 livelli sopra lo script",
+# che con lo strumento installato in /opt/deployer diventava "/".
+PROJECT_ROOT="/opt/www/progetto"
+
+# --- Repository (checkout opzionale) -----------------------------------------
+DO_GIT_PULL="yes"                  # "no" (o --no-git) per non aggiornare il codice
+REPO_SSH_URL=""                    # git@github.com:org/repo.git (serve al primo clone)
+REPO_SSH_KEY=""                    # es. /root/.ssh/id_ed25519_github (facoltativo)
+BRANCH="main"
+
+# --- Compose / servizio ------------------------------------------------------
+# COMPOSE_FILE ed ENV_FILE: percorsi ASSOLUTI o RELATIVI a PROJECT_ROOT.
+# SERVICE è il servizio principale su cui girano POST_UP/HEALTHCHECK via
+# `docker compose exec`.
+COMPOSE_FILE="docker/docker-compose.yml"
+COMPOSE_PROJECT_NAME=""            # -p di compose (facoltativo)
+SERVICE="app"
+ENV_FILE=".env"                    # passato a compose con --env-file
+ENV_FILE_REQUIRED="yes"            # "no" se il compose non ha bisogno di env file
+
+# Rete esterna condivisa (DB/altri servizi). Se valorizzata, viene creata se
+# assente. Lascia vuoto se il compose non usa reti esterne.
+DOCKER_NETWORK=""
+
+# --- Passi -------------------------------------------------------------------
+DO_BUILD="yes"                     # "no" (o --no-build) per non ricostruire
+BUILD_ARGS=""                      # arg extra per 'compose build' (es. --no-cache)
+UP_FLAGS="-d"                      # flag per 'compose up'
+PRUNE_AFTER="no"                   # "yes" per 'docker image prune -f' a fine deploy
+
+SITE_URL=""                        # informativo, stampato a fine deploy
+
+# --- POST_UP: comandi eseguiti NEL container dopo 'up', in ordine ------------
+# Lanciati con `docker compose exec -T <SERVICE> sh -lc '<cmd>'`. Prefissa con
+# "db:" ciò che tocca il database: --no-db salta esattamente quelli.
+POST_UP=(
+  # "db: php artisan migrate --force"
+  # "php artisan config:cache"
+)
+
+# --- HEALTHCHECK: verifica DENTRO il container -------------------------------
+# Lanciati con `exec -T`; un fallimento aborta il deploy (e fa rollback).
+HEALTHCHECK=(
+  # "php artisan about"
+)
+
+# --- HTTP_CHECK: verifica DALL'ESTERNO del container ------------------------
+# Fatte dall'HOST con curl: provano che il servizio risponde attraverso la porta
+# pubblicata / il reverse proxy / TLS — ciò che un check interno non dimostra.
+# Formato: "<url>" oppure "<url> <status-atteso>" (default 200).
+HTTP_CHECK=(
+  # "http://127.0.0.1:8080/up"
+  # "https://progetto.example.com/ 200"
+)
+# HTTP_CHECK_RETRIES="10"          # tentativi per URL (l'app può ancora avviarsi)
+# HTTP_CHECK_DELAY="3"             # secondi tra i tentativi
+
+# --- Rollback ----------------------------------------------------------------
+# ROLLBACK="yes" (default): se build/up/post-up/healthcheck fallisce, il codice
+# torna al commit del deploy precedente e lo stack viene ricostruito e riavviato.
+# ROLLBACK="yes"
+# Comandi di ripristino dopo il rollback (eseguiti NEL container). Se vuoto,
+# viene fatto build + up dai sorgenti ripristinati.
+ROLLBACK_CMDS=(
+  # "php artisan migrate:rollback --force --step=1"
+)
+# KEEP_HISTORY="10"                # quanti deploy ricordare (--history)
