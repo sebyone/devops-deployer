@@ -1,0 +1,52 @@
+# =============================================================================
+# Template .ddep — copia questo file in conf/<progetto>.ddep e adattalo.
+#
+#     ./ddeploy.sh <progetto>              deploy completo (build + up + post-up)
+#     ./ddeploy.sh <progetto> --no-build   riavvia senza ricostruire l'immagine
+#     ./ddeploy.sh <progetto> --no-db      salta i POST_UP marcati 'db:'
+#     ./ddeploy.sh <progetto> --no-git     usa il codice locale, senza git pull
+#
+# Ogni riga è KEY=value (bash, niente spazi attorno a '='). Il file è `source`d
+# da ddeploy.sh. Obbligatori: solo SERVICE e un COMPOSE_FILE esistente.
+# =============================================================================
+
+# --- Repository (git pull opzionale) -----------------------------------------
+DO_GIT_PULL="yes"                 # "no" per non aggiornare il codice
+REPO_SSH_URL=""                    # git@github.com:org/repo.git (facoltativo)
+REPO_SSH_KEY=""                    # es. /root/.ssh/id_ed25519_github (facoltativo)
+BRANCH="main"
+
+# --- Compose / servizio ------------------------------------------------------
+# COMPOSE_FILE ed ENV_FILE: percorsi ASSOLUTI o RELATIVI a PROJECT_ROOT (la root
+# del repo, 3 livelli sopra lo script). SERVICE è il servizio principale su cui
+# vengono lanciati POST_UP/HEALTHCHECK via `docker compose exec`.
+COMPOSE_FILE="tools/devops/docker/docker-compose.yml"
+COMPOSE_PROJECT_NAME=""            # -p di compose (facoltativo)
+SERVICE="app"
+ENV_FILE=".env"                    # letto da compose come env_file
+
+# Rete esterna condivisa (DB/altri servizi). Se valorizzata, viene creata se
+# assente. Lascia vuoto se il compose non usa reti esterne.
+DOCKER_NETWORK=""
+
+# --- Passi -------------------------------------------------------------------
+DO_BUILD="yes"                     # "no" (o --no-build) per non ricostruire
+BUILD_ARGS=""                      # arg extra per 'compose build' (es. --no-cache)
+UP_FLAGS="-d"                     # flag per 'compose up'
+PRUNE_AFTER="no"                   # "yes" per 'docker image prune -f' a fine deploy
+
+SITE_URL=""                        # informativo, stampato a fine deploy
+
+# --- POST_UP: comandi eseguiti NEL container dopo 'up', in ordine ------------
+# Lanciati con `docker compose exec -T <SERVICE> sh -lc '<cmd>'`. Prefissa con
+# "db:" ciò che tocca il database: --no-db salta esattamente quelli.
+POST_UP=(
+  # "db: php artisan migrate --force"
+  # "php artisan config:cache"
+)
+
+# --- HEALTHCHECK: verifica dopo POST_UP --------------------------------------
+# Lanciati nel container; un fallimento aborta il deploy.
+HEALTHCHECK=(
+  # "php artisan about"
+)

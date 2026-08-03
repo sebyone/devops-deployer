@@ -1,0 +1,63 @@
+# =============================================================================
+# Template .dep — copia questo file in conf/<progetto>.dep e adattalo.
+#
+#     ./deploy.sh <progetto>            deploy completo
+#     ./deploy.sh <progetto> --no-db    solo codice/asset: salta i comandi 'db:'
+#
+# Ogni riga è KEY=value (bash, niente spazi attorno a '='): il file è `source`d
+# da deploy.sh. Obbligatori: solo REPO_SSH_URL e TARGET_PATH; ogni passo si
+# spegne con il suo DO_*="no". Cosa NON impostato eredita i default dello STACK.
+# =============================================================================
+
+# --- Stack -------------------------------------------------------------------
+# Profilo del progetto: fissa i passi di default e le cartelle scrivibili.
+#   php-laravel        Laravel + nginx/PHP-FPM   (WRITABLE: storage bootstrap/cache)
+#   php-nginx          PHP generico + nginx/FPM  (WRITABLE: storage vendor)
+#   static-nginx       sito statico              (nessun composer)
+#   node-spring-nginx  SvelteKit + Spring Boot   (build/servizi in POST_INSTALL)
+#   python-nginx       servizio Python + systemd (stato FUORI dall'albero)
+#   none               nessuna assunzione: tutto dal .dep
+STACK="php-laravel"
+
+# --- Repository --------------------------------------------------------------
+REPO_SSH_URL="git@github.com:org/repo.git"     # OBBLIGATORIO
+REPO_SSH_KEY="/root/.ssh/id_ed25519_github"    # facoltativo (deploy key)
+BRANCH="main"
+
+# --- Target ------------------------------------------------------------------
+TARGET_PATH="/opt/www/progetto"                # OBBLIGATORIO
+TARGET_USER="www-data"
+TARGET_GROUP="www-data"
+
+# --- Passi (vuoto = default dello stack) -------------------------------------
+# DO_COMPOSER="yes"   DO_PERMISSIONS="yes"   DO_NGINX="yes"   DO_EMAIL="no"
+COMPOSER_FLAGS="--no-dev --no-interaction --prefer-dist --optimize-autoloader"
+
+# --- Directory scrivibili / a runtime (vuoto = default dello stack) ----------
+# WRITABLE_DIRS sovrascrive il default; WRITABLE_DIRS_EXTRA lo estende soltanto.
+# RUNTIME_DIRS sono le cartelle git-ignored create PRIMA del post-install.
+# WRITABLE_DIRS=""
+# WRITABLE_DIRS_EXTRA=""
+# RUNTIME_DIRS=""
+
+# --- Post-install (in TARGET_PATH, in ordine) --------------------------------
+# Prefissa con "db:" i comandi che toccano il database: --no-db li salta.
+# I tool di progetto (tools/postdeploy.sh, ecc.) si richiamano da qui.
+POST_INSTALL=(
+  # "npm ci && npm run build"
+  # "db: php artisan migrate --force"
+  # "php artisan config:cache"
+)
+
+# --- Verifica (in TARGET_PATH, come TARGET_USER, dopo i permessi) ------------
+# Girano come utente del web server: validano ciò che vedrà l'app viva. È il
+# posto per il self-test del progetto.
+VERIFY=(
+  # "php tools/testenv.php --no-mail"
+)
+
+# --- nginx / sito ------------------------------------------------------------
+# Il vhost NON viene scritto dal deploy: si installa una volta sul server.
+# NGINX_VHOST serve solo a verificarne l'esistenza. SITE_URL è informativo.
+NGINX_VHOST="/etc/nginx/sites-enabled/progetto"
+SITE_URL="https://progetto.example.com"
