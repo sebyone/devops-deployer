@@ -92,11 +92,13 @@ cd /opt/deployer && sudo ./deployer.sh --update
 ./deployer.sh --check                     # la stessa verifica, da sola
 ```
 
-Una config può dichiarare la versione minima che le serve; se manca, è
-considerata compatibile:
+Una config può dichiarare due campi facoltativi — la versione minima di
+`deployer.sh` che le serve (se manca è considerata compatibile) e la propria
+revisione, registrata nello storico:
 
 ```bash
-MIN_DEPLOYER_VERSION="2.2.0"
+MIN_DEPLOYER_VERSION="2.2.0"   # compatibilità con lo script
+CONF_REVISION="3"              # revisione di questo file
 ```
 
 ---

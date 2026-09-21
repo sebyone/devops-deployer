@@ -92,6 +92,17 @@ Punti da conoscere prima di toccare qualcosa:
   comando nuovo che non è un deploy si aggiunge lì, non dentro i due rami. `init`
   **non** chiama `state_record`: registrare qualcosa che non è stato pubblicato
   darebbe a `--rollback` un bersaglio falso.
+- **Formato dello storico**: `<timestamp> <commit> <branch> <mode> [rev.<n>]`,
+  una riga per deploy riuscito. Campi nuovi si aggiungono **in coda**: le righe
+  già scritte restano leggibili e `state_prev_commit` (che legge `$2`) non si
+  rompe. `CONF_REVISION` è opzionale e traccia la revisione della config, non la
+  compatibilità.
+- **Config del progetto vs config in uso.** Dopo il checkout,
+  `check_project_conf_revision` cerca la config versionata nel progetto (sotto
+  `tools/`) e confronta la `CONF_REVISION` con quella in uso. È **solo un
+  avviso**: la config in `CONF_DIR` comanda, perché contiene percorsi e chiavi
+  della macchina. Non trasformarlo in un errore né in una sincronizzazione
+  automatica.
 - **Compatibilità config/strumento.** Una config può dichiarare
   `MIN_DEPLOYER_VERSION`; `check_configs` la confronta con `ver_lt` (numerico su
   `MAJOR.MINOR.PATCH`). Il campo si legge con `sed`, **mai** facendo `source`:

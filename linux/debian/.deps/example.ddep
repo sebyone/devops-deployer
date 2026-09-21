@@ -24,6 +24,12 @@
 # dichiarata, un deploy con uno strumento più vecchio si ferma subito invece di
 # fallire a metà; "./deployer.sh --check" verifica tutte le config in un colpo.
 # MIN_DEPLOYER_VERSION="2.2.0"
+#
+# Revisione di QUESTO file di configurazione (facoltativa): un progressivo che
+# alzi quando modifichi la config. Viene stampata a ogni deploy e registrata
+# nello storico, così "--history" dice con quale revisione è stato pubblicato
+# cosa — utile quando un deploy si comporta diversamente dal precedente.
+# CONF_REVISION="1"
 
 # --- Project root (OBBLIGATORIO) ---------------------------------------------
 # Percorso ASSOLUTO del checkout del progetto sul server: da qui si risolvono

@@ -15,8 +15,9 @@ sotto [Storico 1.x](#storico-1x--bare-deploysh).
 
 ## Versioni
 
-- **2.2.0** — verifica di compatibilità delle configurazioni, nuovo `--check`,
-  correzione dell'indirizzo dell'autore.
+- **2.2.0** — verifica di compatibilità delle configurazioni, revisione della
+  config nello storico e avviso di disallineamento con quella versionata nel
+  progetto, nuovo `--check`, correzione dell'indirizzo dell'autore.
 
   **Nuovo: le config possono dichiarare la versione minima dello strumento.**
 
@@ -45,6 +46,49 @@ sotto [Storico 1.x](#storico-1x--bare-deploysh).
   - **Un deploy** con una config che richiede una versione più recente **si ferma
     subito** (exit `1`), prima di toccare qualsiasi cosa, invece di fallire a
     metà provisioning.
+
+  **Nuovo: `CONF_REVISION`, la revisione del file di configurazione.** Un campo
+  distinto da `MIN_DEPLOYER_VERSION`, perché risponde a un'altra domanda: non
+  «questa config funziona con questo script?» ma «con quale versione della config
+  è stato fatto quel deploy?».
+
+  ```bash
+  CONF_REVISION="3"
+  ```
+
+  Viene stampata all'avvio di ogni deploy e registrata nello **storico**, come
+  quinto campo:
+
+  ```
+  <timestamp> <commit> <branch> <modalità> [rev.<CONF_REVISION>]
+  ```
+
+  ```
+  $ ./deployer.sh progetto --history
+    2026-08-03T14:31:35+0200  4eae066  main  bare  rev.2  — fix login
+    2026-08-03T14:31:46+0200  5919fd6  main  bare  rev.3  — aggiorna asset
+  ```
+
+  Serve quando un deploy si comporta diversamente dal precedente pur essendo lo
+  stesso commit: la differenza è nella config, e ora lo storico lo dice.
+
+  Il campo è **facoltativo e in coda**: gli storici già scritti (quattro campi) e
+  le config che non lo dichiarano restano leggibili, e `--rollback` — che legge
+  il commit, cioè il secondo campo — funziona su entrambi i formati senza
+  migrazioni.
+
+  **Nuovo: avviso di disallineamento con la config versionata nel progetto.**
+  Dopo il checkout, se il progetto clonato ha una cartella `tools/`, lo strumento
+  cerca la sua copia della config — `tools/devops/.deps/`, `tools/devops/deps/`,
+  `tools/.deps/`, `tools/deps/`, con l'estensione della modalità in corso — e
+  confronta la sua `CONF_REVISION` con quella della config in uso in `.deps/`.
+
+  Se differiscono avvisa, indicando entrambe le revisioni e il comando `diff`
+  pronto da incollare. È **solo un avviso**: il deploy prosegue con la config in
+  uso, che è deliberatamente quella che comanda perché contiene percorsi e chiavi
+  specifici della macchina. Serve a intercettare la copia sul server rimasta
+  indietro rispetto a quella versionata col codice — un disallineamento che
+  altrimenti si scopre solo quando un deploy si comporta in modo inatteso.
 
   **Correzione:** l'indirizzo dell'autore era `p.logacco@sebyone.it`, ora
   `p.logiacco@sebyone.it` — nell'intestazione dello script, in `--help`, nel

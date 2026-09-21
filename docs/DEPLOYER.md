@@ -277,9 +277,64 @@ Utile quando vuoi ispezionare lo stato rotto.
 Una riga per deploy riuscito in `<script-dir>/.state/<progetto>.history`:
 
 ```
-2026-08-03T14:31:35+0200 4eae066 main bare
-2026-08-03T14:31:46+0200 5919fd6 main bare
+<timestamp> <commit> <branch> <modalità> [rev.<CONF_REVISION>]
 ```
+
+```
+2026-08-03T14:31:35+0200 4eae066 main bare rev.2
+2026-08-03T14:31:46+0200 5919fd6 main bare rev.3
+```
+
+L'ultimo campo è la **revisione della config** che ha prodotto quel deploy, se la
+config dichiara `CONF_REVISION`: un progressivo che alzi quando modifichi il
+file. `--history` mostra così con quale revisione è stato pubblicato cosa — la
+domanda che ci si pone quando un deploy si comporta diversamente dal precedente
+pur essendo lo stesso codice.
+
+```
+$ ./deployer.sh progetto --history
+  2026-08-03T14:31:35+0200  4eae066  main  bare  rev.2  — fix login
+  2026-08-03T14:31:46+0200  5919fd6  main  bare  rev.3  — aggiorna asset
+  --rollback target: 4eae066
+```
+
+Il campo è **facoltativo e in coda**: le righe scritte da versioni precedenti, e
+quelle di config che non lo dichiarano, restano leggibili e `--rollback`
+continua a funzionare su entrambi i formati.
+
+### Config versionata nel progetto: avviso di disallineamento
+
+Un progetto può versionare la propria config accanto al codice (la posizione
+canonica è `tools/devops/.deps/<progetto>.dep`, vedi la [Parte
+II](#2-struttura-delle-cartelle)). La copia che lo strumento **usa davvero** è
+però quella sul server, in `.deps/`: le due possono divergere, e la copia sul
+server che resta indietro è proprio la cosa di cui nessuno si accorge finché un
+deploy non si comporta in modo strano.
+
+Dopo il checkout, se il progetto ha una cartella `tools/`, lo strumento cerca la
+config del progetto e confronta le due `CONF_REVISION`:
+
+```
+Checkout at commit 3d634be
+Project config found: tools/devops/.deps/progetto.dep
+  CONFIG REVISION MISMATCH — the config on this server may be stale.
+    in use     : /opt/deployer/.deps/progetto.dep  ->  rev. 2
+    in project : tools/devops/.deps/progetto.dep  ->  rev. 5
+    The deploy continues with the config in use. Review the differences and
+    align it if the project's copy is the newer one:
+      diff '/opt/deployer/.deps/progetto.dep' '/opt/www/progetto/tools/devops/.deps/progetto.dep'
+```
+
+Percorsi cercati, in ordine: `tools/devops/.deps/`, `tools/devops/deps/`,
+`tools/.deps/`, `tools/deps/`. L'estensione cercata segue la modalità in corso
+(`.dep` in bare, `.ddep` in docker).
+
+È **solo un avviso**: il deploy prosegue con la config in uso. La copia sul
+server è deliberatamente quella che comanda — contiene percorsi e chiavi
+specifici di quella macchina — quindi allinearla è una decisione, non
+un'operazione automatica. Se nessuna delle due dichiara `CONF_REVISION` il
+confronto non è possibile e viene detto; se il progetto non ha `tools/`, o non
+c'è una config con quel nome, non viene stampato nulla.
 
 Sta accanto allo strumento, non nel progetto, così sopravvive al `reset --hard`
 dell'albero. `KEEP_HISTORY` (default `10`) limita quante righe tenere. Se la
@@ -403,6 +458,8 @@ alla loro copia dello strumento.
 
 | Chiave | Default | Significato |
 |---|---|---|
+| `MIN_DEPLOYER_VERSION` | *(vuoto)* | Versione minima di `deployer.sh` richiesta: un deploy con uno strumento più vecchio si ferma subito |
+| `CONF_REVISION` | *(vuoto)* | Revisione di questo file: stampata a ogni deploy e registrata nello storico |
 | `BRANCH` | `main` | Ramo da pubblicare |
 | `REPO_SSH_URL` | *(vuoto)* | Origine git (**obbligatorio** in bare; in docker serve al primo clone) |
 | `REPO_SSH_KEY` | *(vuoto)* | Deploy key SSH |

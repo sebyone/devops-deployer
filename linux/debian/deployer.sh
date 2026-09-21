@@ -166,11 +166,14 @@ DEPLOY STEPS
   undone — declare that in ROLLBACK_CMDS if the project needs it.
 
 CONFIGURATION
-  A config may declare the oldest tool it works with:
-    MIN_DEPLOYER_VERSION="2.2.0"
-  It is optional — a config without it is assumed compatible. A deploy refuses to
-  run a config that asks for a newer version, --check reports on every config,
-  and --update runs that same check against the version it just installed.
+  A config may declare the oldest tool it works with, and its own revision:
+    MIN_DEPLOYER_VERSION="2.2.0"   compatibility with THIS script
+    CONF_REVISION="3"              revision of the config file itself
+  Both optional. A config without MIN_DEPLOYER_VERSION is assumed compatible; a
+  deploy refuses to run one that asks for a newer version, --check reports on
+  every config, and --update runs that same check against the version it just
+  installed. CONF_REVISION is printed at every deploy and recorded in the
+  history, so --history shows which revision published what.
 
   One file per project, next to the tool:
     $CONF_DIR/<project>.dep     bare
@@ -184,6 +187,7 @@ CONFIGURATION
 ROLLBACK & HISTORY
   One line per successful deploy in:
     $STATE_DIR/<project>.history
+  Format: <timestamp> <commit> <branch> <mode> [rev.<CONF_REVISION>]
   It sits next to the tool, not inside the project, so it survives the
   'git reset --hard' of the deploy. Keep it if you move the installation, or you
   lose the history and with it --rollback.
@@ -502,6 +506,7 @@ esac
 
 # --- common ---
 MIN_DEPLOYER_VERSION=""   # oldest deployer this config works with (optional)
+CONF_REVISION=""          # revision of THIS config file, recorded in the history (optional)
 BRANCH="main"
 REPO_SSH_URL=""
 REPO_SSH_KEY=""
@@ -758,7 +763,9 @@ state_record() {   # $1 = commit
   local commit="$1"
   [[ "$DRY_RUN" == "yes" ]] && { log "(dry-run) would record deploy of $commit"; return 0; }
   state_init || return 0
-  printf '%s %s %s %s\n' "$(date +'%FT%T%z')" "$commit" "$BRANCH" "$MODE" >>"$STATE_FILE"
+  local rev=""
+  [[ -n "$CONF_REVISION" ]] && rev=" rev.$CONF_REVISION"
+  printf '%s %s %s %s%s\n' "$(date +'%FT%T%z')" "$commit" "$BRANCH" "$MODE" "$rev" >>"$STATE_FILE"
   # Trim to the last KEEP_HISTORY entries.
   if [[ "$KEEP_HISTORY" =~ ^[0-9]+$ ]] && [[ "$KEEP_HISTORY" -gt 0 ]]; then
     local n; n="$(wc -l <"$STATE_FILE" 2>/dev/null || echo 0)"
@@ -784,12 +791,14 @@ show_history() {
     return 0
   fi
   log "Deploy history of '$PROJECT' (most recent last):"
-  local ts commit branch mode subject n=0
-  while read -r ts commit branch mode; do
+  # 'rev' takes the optional 5th field; lines written before it existed simply
+  # leave it empty, so an old history file still prints correctly.
+  local ts commit branch mode rev subject n=0
+  while read -r ts commit branch mode rev; do
     [[ -n "${commit:-}" ]] || continue
     n=$((n + 1))
     subject="$(git -C "$REPO_DIR" log -1 --format=%s "$commit" 2>/dev/null || echo '')"
-    log "  $ts  $commit  ${branch:-?}  ${mode:-?}${subject:+  — $subject}"
+    log "  $ts  $commit  ${branch:-?}  ${mode:-?}${rev:+  $rev}${subject:+  — $subject}"
   done <"$STATE_FILE"
   local prev; prev="$(state_prev_commit || true)"
   [[ -n "$prev" ]] && log "  --rollback target: $prev" || log "  (only one deploy recorded — nothing to roll back to)"
@@ -919,6 +928,56 @@ init_repo() {
   log "  $0 $PROJECT --no-db       # first deploy, leaving the database untouched"
   log "  $0 $PROJECT               # full deploy"
   return 0
+}
+
+# ── Project-side config drift ─────────────────────────────────────────────────
+# A project may version its own config next to the code (see the guide: the
+# canonical spot is tools/devops/.deps/<project>.dep). The copy actually being
+# used lives on the server, in CONF_DIR — the two can drift apart, and the
+# server's copy silently going stale is exactly the kind of thing nobody
+# notices until a deploy behaves oddly.
+#
+# After the checkout, compare CONF_REVISION of the two and warn on a mismatch.
+# Only a warning: the config in CONF_DIR is deliberately the one in charge (it
+# holds server-specific paths and keys), so this never blocks a deploy.
+check_project_conf_revision() {
+  [[ -d "$REPO_DIR/tools" ]] || return 0
+
+  local ext="dep"
+  [[ "$MODE" == "docker" ]] && ext="ddep"
+
+  # Canonical spot first, then the variants that are natural to write.
+  local d found=""
+  for d in "tools/devops/.deps" "tools/devops/deps" "tools/.deps" "tools/deps"; do
+    if [[ -f "$REPO_DIR/$d/$PROJECT.$ext" ]]; then
+      found="$REPO_DIR/$d/$PROJECT.$ext"
+      break
+    fi
+  done
+  [[ -n "$found" ]] || return 0
+
+  local theirs mine
+  theirs="$(conf_declared_revision "$found")"
+  mine="$CONF_REVISION"
+
+  log "Project config found: ${found#"$REPO_DIR"/}"
+  if [[ -z "$theirs" && -z "$mine" ]]; then
+    log "  (neither declares CONF_REVISION — cannot compare)"
+  elif [[ "$theirs" == "$mine" ]]; then
+    log "  revision matches the config in use (rev. ${mine:-<none>})"
+  else
+    err "  CONFIG REVISION MISMATCH — the config on this server may be stale."
+    err "    in use     : $CONF_FILE  ->  rev. ${mine:-<none declared>}"
+    err "    in project : ${found#"$REPO_DIR"/}  ->  rev. ${theirs:-<none declared>}"
+    err "    The deploy continues with the config in use. Review the differences and"
+    err "    align it if the project's copy is the newer one:"
+    err "      diff '$CONF_FILE' '$found'"
+  fi
+  return 0
+}
+
+conf_declared_revision() {   # $1 = config file; read WITHOUT sourcing it
+  sed -n 's/^[[:space:]]*CONF_REVISION[[:space:]]*=[[:space:]]*"\{0,1\}\([^"#[:space:]]*\)"\{0,1\}.*/\1/p' "$1" | head -n1
 }
 
 current_commit() {
@@ -1054,6 +1113,7 @@ deploy_bare() {
 
   log "deployer.sh v$DEPLOYER_VERSION — mode: bare"
   log "Project: $PROJECT (stack: $STACK)"
+  log "Config : $CONF_FILE${CONF_REVISION:+  (rev. $CONF_REVISION)}"
   log "Target : $TARGET_PATH  (branch: $BRANCH, owner: $TARGET_USER:$TARGET_GROUP)"
   log "Writable dirs: ${WRITABLE_DIRS:-<none>}"
   log "Post-install: ${#POST_INSTALL[@]} command(s)$( [[ $SKIP_DB == yes ]] && echo ' — DB commands skipped (--no-db)' )"
@@ -1242,6 +1302,7 @@ deploy_bare() {
   local CURRENT_COMMIT
   CURRENT_COMMIT="$(current_commit)"
   log "Checkout at commit $CURRENT_COMMIT"
+  check_project_conf_revision
 
   # ── Runtime directories ─────────────────────────────────────────────────────
   # These dirs are git-ignored (storage/ and friends), so a fresh clone/reset does
@@ -1459,6 +1520,7 @@ deploy_docker() {
 
   log "deployer.sh v$DEPLOYER_VERSION — mode: docker"
   log "Project     : $PROJECT"
+  log "Config      : $CONF_FILE${CONF_REVISION:+  (rev. $CONF_REVISION)}"
   log "Project root: $PROJECT_ROOT"
   log "Compose file: $COMPOSE_FILE_ABS"
   log "Service     : $SERVICE   (env: $ENV_FILE_ABS)"
@@ -1534,6 +1596,7 @@ deploy_docker() {
   local CURRENT_COMMIT
   CURRENT_COMMIT="$(current_commit)"
   [[ "$CURRENT_COMMIT" != "unknown" ]] && log "Checkout at commit $CURRENT_COMMIT"
+  check_project_conf_revision
 
   # ── Build ───────────────────────────────────────────────────────────────────
   if [[ "$DO_BUILD" == "yes" ]]; then
