@@ -1,18 +1,55 @@
-# deployer.sh — riferimento
+# deployer.sh — guida
 
 > **Sebyone S.r.l.** — <https://sebyone.it>
-> Parametric deploy tool — bare-metal (nginx/systemd) e Docker Compose
-> Version **2.0.0** · Author: Paolo Lo Giacco <p.logacco@sebyone.it>
+> Parametric deploy tool per ambienti di test/stage/locale — bare-metal
+> (nginx/systemd) e Docker Compose
+> Version **2.1.0** · Author: Paolo Lo Giacco <p.logacco@sebyone.it>
 > © 2026 Sebyone S.r.l. — proprietary, all rights reserved.
 
-Un solo script pubblica quanti progetti vuoi, in due modalità. La configurazione
-del progetto è un file bash `source`d, e la sua **estensione seleziona la
-modalità**:
+Un solo script pubblica quanti progetti vuoi, in due modalità, sugli ambienti di
+**test, stage e locale**, prendendo il codice dalla **repository GitHub di
+sviluppo** del progetto. La configurazione del progetto è un file bash `source`d,
+e la sua **estensione seleziona la modalità**:
 
 | Config | `MODE` | Cosa fa |
 |---|---|---|
-| `conf/<progetto>.dep` | `bare` | clona in `TARGET_PATH`, provisiona sul server, ricarica nginx |
-| `conf/<progetto>.ddep` | `docker` | checkout in `PROJECT_ROOT`, build + up con Docker Compose |
+| `.deps/<progetto>.dep` | `bare` | clona in `TARGET_PATH`, provisiona sul server, ricarica nginx |
+| `.deps/<progetto>.ddep` | `docker` | checkout in `PROJECT_ROOT`, build + up con Docker Compose |
+
+> ## ⚠️ Ambito: test, stage, locale — non produzione
+>
+> Lo strumento pubblica **dalla repository di sviluppo**: `git fetch` + `reset
+> --hard` sul ramo configurato. Quello che arriva sull'ambiente è quindi *lo
+> stato del ramo in quel momento* — utilissimo per provare un branch su un
+> ambiente di prova, inadatto a un rilascio.
+>
+> **La produzione si installa dai pacchetti di rilascio.** Il flusso è diverso e
+> non è questo: una build produce un **artefatto versionato**, quell'artefatto
+> viene testato e approvato, e gli **stessi byte** vengono installati su ogni
+> macchina di produzione. Le proprietà che ne derivano — sapere esattamente cosa
+> è in esecuzione, poterlo reinstallare identico, tornare a una versione
+> precedente che è un oggetto e non un commit — sono proprio quelle che un
+> `reset --hard` su un ramo mobile non può dare.
+>
+> Conseguenze pratiche, se stai leggendo questa guida per un ambiente di prova:
+> il `--rollback` qui riporta indietro **un commit**, non una versione; il codice
+> viene sostituito in-place, quindi il deploy **non è atomico** (vedi
+> [Rollback](#rollback) e [Note operative](#note-operative)); e i comandi in
+> `POST_INSTALL` girano **come root** da un file di configurazione che è, a tutti
+> gli effetti, codice privilegiato.
+
+Questa guida sta in due parti:
+
+- **[Parte I — Lo strumento](#parte-i--lo-strumento)**: comandi, passi del deploy,
+  rollback, tutti i parametri di configurazione, i profili `STACK` con i loro
+  prerequisiti. È il riferimento di `deployer.sh`.
+- **[Parte II — Rendere compatibile un progetto](#parte-ii--rendere-compatibile-un-progetto)**:
+  cosa deve fornire il *progetto* per essere pubblicabile — struttura, config, e i
+  tool `postdeploy` / `testenv` con il contratto che devono rispettare.
+
+Se stai installando lo strumento su un server, parti da
+**[INSTALL.md](../INSTALL.md)**. Lo storico delle versioni è in
+**[CHANGELOG.md](../CHANGELOG.md)**.
 
 > **Copia canonica.** Questo è il repository **devops-deployer**: la sorgente
 > dello strumento. Le modifiche si fanno qui; sui server si allineano con
@@ -21,6 +58,36 @@ modalità**:
 > altrimenti fallisce con «unknown STACK».
 
 ---
+
+## Indice
+
+**Parte I — Lo strumento**
+
+1. [Uso](#uso)
+2. [Passi del deploy](#passi-del-deploy)
+3. [Rollback](#rollback)
+4. [`--update` — aggiornare lo strumento](#--update--aggiornare-lo-strumento)
+5. [File di configurazione](#file-di-configurazione)
+6. [`POST_INSTALL` / `POST_UP`, `VERIFY`, `HTTP_CHECK`, directory](#post_install--post_up--comandi-di-provisioning)
+7. [`STACK` — profili di deploy](#stack--profili-di-deploy-modalità-bare)
+8. [Note operative](#note-operative)
+
+**Parte II — Rendere compatibile un progetto**
+
+9. [Checklist](#1-checklist)
+10. [Struttura delle cartelle](#2-struttura-delle-cartelle)
+11. [Il file di configurazione del progetto](#3-il-file-di-configurazione)
+12. [Il contratto che i tool devono rispettare](#4-il-contratto-che-i-tool-devono-rispettare)
+13. [`postdeploy` — provisioning](#5-postdeploy--provisioning)
+14. [`testenv` — verifica come utente web](#6-testenv--verifica-come-utente-web)
+15. [Migrazioni e dati: idempotenza](#7-migrazioni-e-dati-idempotenza)
+16. [Rollback: cosa deve fornire il progetto](#8-rollback-cosa-deve-fornire-il-progetto)
+17. [Prima pubblicazione](#9-prima-pubblicazione)
+18. [Errori tipici](#10-errori-tipici)
+
+---
+
+# Parte I — Lo strumento
 
 ## Uso
 
@@ -126,8 +193,12 @@ Qualunque fallimento dal passo 4 in poi fa **rollback**.
 
 Un deploy non è atomico: il codice viene sostituito in-place e *poi* girano i
 passi di provisioning. Quando un passo fallisce l'albero è già nuovo, quindi lo
-strumento ripristina il commit che era in produzione e rimette in servizio quel
+strumento ripristina il commit che era in servizio e rimette in esercizio quel
 codice.
+
+> Il rollback qui riporta indietro **un commit**, non una versione rilasciata:
+> è la contropartita del pubblicare da un ramo di sviluppo. Su un rilascio di
+> produzione, tornare indietro significa reinstallare il pacchetto precedente.
 
 **Automatico** (default, `ROLLBACK="yes"`) — su fallimento di composer,
 post-install, verifica, nginx, build, up, post-up, healthcheck o HTTP check:
@@ -196,8 +267,9 @@ cd /opt/deployer && sudo ./deployer.sh --update
 ```
 
 Scarica `deployer.sh` dal repository canonico Sebyone
-(`raw.githubusercontent.com/sebyone/devops-deployer/main/deployer.sh`, con `curl`
-o `wget`) e lo sostituisce **solo dopo** averlo validato su una copia temporanea:
+(`raw.githubusercontent.com/sebyone/devops-deployer/main/linux/debian/deployer.sh`,
+con `curl` o `wget`) e lo sostituisce **solo dopo** averlo validato su una copia
+temporanea:
 
 1. il file non è vuoto;
 2. inizia con uno shebang `bash` — una pagina HTML d'errore (tipica di un repo
@@ -213,30 +285,42 @@ indietro: `mv deployer.sh.bak deployer.sh`.
 > **Repo privato.** Se il `raw` non è raggiungibile senza credenziali, l'update
 > viene rifiutato al punto 2 e lo strumento resta quello installato. In quel caso
 > aggiorna con la deploy key: `git -C /opt/deployer pull`, oppure scarica a mano
-> con `wget --header="Authorization: token <TOKEN>"`.
+> con `wget --header="Authorization: token <TOKEN>"`. In alternativa valorizza
+> `DEPLOYER_UPDATE_URL` con un URL che porta il token:
+> `sudo DEPLOYER_UPDATE_URL="<raw-url-con-token>" ./deployer.sh --update`.
+
+> **Percorso della sorgente.** Nel repository lo script sta in `linux/debian/` —
+> la piattaforma per cui è costruito e provato. **Sul server non si replica quel
+> percorso**: lo script si installa in `/opt/deployer`, e da lì risolve `.deps/`
+> e `.state/`. `--update` sa dove pescare la versione nuova a prescindere da dove è
+> installato.
 
 ---
 
 ## File di configurazione
 
-Ogni progetto ha la sua config in `conf/`, un file bash `source`d
+Ogni progetto ha la sua config in `.deps/`, un file bash `source`d
 (`KEY=value`, niente spazi attorno a `=`):
 
 ```bash
-./deployer.sh shareforces      # -> conf/shareforces.dep   (bare)
-./deployer.sh altroprogetto    # -> conf/altroprogetto.ddep (docker)
+./deployer.sh shareforces      # -> .deps/shareforces.dep   (bare)
+./deployer.sh altroprogetto    # -> .deps/altroprogetto.ddep (docker)
 ```
 
 Se esistono sia `<nome>.dep` che `<nome>.ddep`, vince il `.dep` con un avviso;
 passa il percorso completo per scegliere l'altro.
 
-In questo repository (la copia canonica) `conf/` contiene solo i template
-`example.dep` e `example.ddep`: le config dei progetti vivono nei rispettivi
-repository, accanto alla loro copia dello strumento.
+`.deps/` è sempre **accanto allo script** (o dove punta `DEPLOYER_CONF_DIR`): sul
+server è `/opt/deployer/.deps`, nel repository è `linux/debian/.deps`. Il punto
+iniziale la rende **nascosta**: `ls` non la mostra, serve `ls -a`. In questo
+repository (la copia canonica) contiene solo i template `example.dep` e
+`example.ddep`: le config dei progetti vivono nei rispettivi repository, accanto
+alla loro copia dello strumento.
 
-> **Nuovo progetto?** [ONBOARDING-PROGETTO.md](ONBOARDING-PROGETTO.md) spiega
-> cosa deve fornire il progetto per essere pubblicabile: struttura delle cartelle,
-> config, e i tool `postdeploy` / `testenv` con il contratto che devono rispettare.
+> **Nuovo progetto?** La [Parte II](#parte-ii--rendere-compatibile-un-progetto)
+> spiega cosa deve fornire il progetto per essere pubblicabile: struttura delle
+> cartelle, config, e i tool `postdeploy` / `testenv` con il contratto che devono
+> rispettare.
 
 ### Parametri comuni
 
@@ -632,118 +716,680 @@ proxy e viene ricaricato.
   `PROJECT_ROOT`. Non modificare i file sul server: non sopravvivono al deploy.
 - **Lo stato del deploy** (`.state/`) sta accanto allo strumento. Se sposti
   l'installazione, portalo con te o perdi lo storico e con esso `--rollback`.
+- **Ambiti di prova, non produzione.** I tre punti qui sopra — config eseguite
+  come root, deploy non atomico, albero sovrascritto da `reset --hard` — sono
+  accettabili su test, stage e locale, dove la velocità di iterazione vale più
+  della garanzia. Non lo sono su un ambiente di produzione, che va installato da
+  un pacchetto di rilascio versionato.
 
 ---
 
-## Changelog
+---
 
-- **2.0.0** — **unificazione**: `bare/deploy.sh` (1.10.0) e `docker/ddeploy.sh`
-  (1.0.0) diventano un solo `deployer.sh` in root, con **una sola versione**. La
-  modalità è scelta dall'estensione della config (`.dep` → bare, `.ddep` →
-  docker); config, checkout git, `--no-db`, rollback, storico, `HTTP_CHECK` e
-  `--update` sono codice condiviso, e solo i passi specifici del runtime
-  divergono. Le cartelle `bare/` e `docker/` sono rimosse; i template stanno in
-  `conf/`.
+# Parte II — Rendere compatibile un progetto
 
-  Nuovo: **rollback**. Il commit in produzione viene registrato prima di ogni
-  modifica; se un passo successivo alla sostituzione del codice fallisce, quel
-  commit viene ripristinato e rimesso in servizio (`ROLLBACK_CMDS`, o i
-  `POST_INSTALL` già riusciti — escluso quello fallito e i `db:`; in docker
-  sempre build + up dai sorgenti ripristinati). `--rollback` torna al deploy
-  precedente a richiesta, `--history` mostra i deploy registrati
-  (`.state/<progetto>.history`, `KEEP_HISTORY`), `--no-rollback` disattiva
-  l'automatico. Le migrazioni **non** vengono annullate: va dichiarato in
-  `ROLLBACK_CMDS`.
+Questa parte elenca **tutto** quello che un progetto deve fornire per essere
+pubblicabile con `deployer.sh` sui suoi ambienti di **test, stage e locale**:
+cartelle, file di configurazione e i due tool di progetto (`postdeploy` e
+`testenv`). È scritta a partire dai tool realmente in uso nei progetti Sebyone,
+non da convenzioni teoriche.
 
-  Nuovo: **`--update`**. Scarica lo script dal repository canonico Sebyone e lo
-  sostituisce solo dopo aver validato non-vuoto, shebang bash, `bash -n` e
-  versione dichiarata, con backup in `.bak`; una pagina HTML d'errore (repo
-  privato senza token) o un download troncato vengono rifiutati senza toccare lo
-  script in esecuzione.
+> Quanto segue riguarda gli ambienti di prova. Il percorso verso la produzione
+> parte da un **pacchetto di rilascio** costruito dal progetto, non da questo
+> strumento; ciò non toglie che i tool descritti qui (`postdeploy`, `testenv`) e
+> le regole di idempotenza delle migrazioni siano gli stessi che quel percorso
+> riuserà.
 
-  Nuovo: **`HTTP_CHECK`** in entrambe le modalità — verifiche fatte dall'host con
-  `curl` e retry, che provano porta pubblicata / reverse proxy / TLS: l'unico
-  controllo che un `exec` nel container non può fare. E **`--dry-run`**, che
-  stampa i passi senza cambiare nulla.
+**La divisione del lavoro:** lo strumento è generico e non sa nulla del tuo
+progetto — clona, provisiona, applica permessi, ricarica nginx, verifica e in
+caso di errore fa rollback. Tutto quello che *sa cos'è* il progetto (quali
+estensioni servono, come si costruisce, quale schema ha il DB) sta nel repository
+del progetto, e lo strumento lo **invoca**.
 
-  Nuovo: **`--help`** completo — descrizione dello strumento, autore, versione,
-  licenza, sorgente, tutti i comandi e le opzioni con la loro spiegazione, i passi
-  del deploy per modalità, dove vive lo storico, le variabili d'ambiente ed
-  esempi. Scrive su stdout ed esce `0` (pipeable), mentre l'uso breve degli
-  errori resta su stderr. `--list` elenca i progetti configurati con la loro
-  modalità, escludendo i template `example.*`.
+## 1. Checklist
 
-  **Docker, incongruenze risolte:** `PROJECT_ROOT` è ora obbligatorio ed
-  esplicito — la 1.0.0 lo indovinava come "3 livelli sopra lo script", che con lo
-  strumento installato in `/opt/deployer/docker/` risolveva a `/`, rendendo
-  incompatibili le due modalità d'installazione documentate; un valore mancante o
-  relativo è un errore immediato. `ENV_FILE` può non essere richiesto
-  (`ENV_FILE_REQUIRED`); `PROJECT_ROOT` inesistente, compose mancante e `curl`
-  assente con `HTTP_CHECK` configurato danno errori azionabili; `git` è
-  verificato nel pre-flight; build/up/post-up/healthcheck falliti fanno rollback.
+Il minimo indispensabile, in ordine di dipendenza:
 
-  **Compatibilità:** i `.dep` esistenti funzionano senza modifiche (stack, toggle
-  `DO_*`, `POST_INSTALL`, `VERIFY`, `WRITABLE_DIRS`, `RUNTIME_DIRS` invariati) e
-  il rollback è attivo di default. I `.ddep` richiedono l'aggiunta di
-  `PROJECT_ROOT`. I comandi diventano `./deployer.sh <progetto>` per entrambe le
-  modalità.
+- [ ] **Config** — `tools/devops/.deps/<progetto>.dep` (bare) o `.ddep` (docker),
+      partendo dal template `.deps/example.*` dello strumento.
+- [ ] **`postdeploy`** — il tool che costruisce, migra e riavvia. Serve appena il
+      progetto ha una build, un servizio da riavviare o uno schema DB.
+- [ ] **`testenv`** — il self-test dell'ambiente, eseguito **come utente web**.
+      Serve sempre: è quello che distingue "il deploy è finito" da "l'app funziona".
+- [ ] **(bare)** vhost nginx del progetto; **(docker)** `Dockerfile`,
+      `docker-compose.yml`, entrypoint.
+- [ ] **Unit systemd** (se il progetto è un servizio) — predisposte una volta sul
+      server, non scritte dal deploy.
+- [ ] **Cartelle di stato** — dichiarate in `RUNTIME_DIRS`/`WRITABLE_DIRS`, oppure
+      tenute **fuori** dall'albero (vedi [§7](#7-migrazioni-e-dati-idempotenza)).
+- [ ] **`.gitignore`** — le cartelle scrivibili a runtime devono essere ignorate.
 
-### Storico 1.x — bare (`deploy.sh`)
+---
 
-- **1.10.0** — nuovo stack **`php-laravel`** per app Laravel su nginx + PHP-FPM:
-  come `php-nginx` (composer, permessi, nginx) ma con il layout scrivibile di
-  Laravel — `WRITABLE_DIRS="storage bootstrap/cache"` e `RUNTIME_DIRS` che copre
-  `storage/framework/{cache,sessions,views}`, `storage/logs` e `bootstrap/cache`
-  (git-ignored, quindi creati prima del post-install); `vendor/` volutamente
-  **non** scrivibile.
-- **1.9.0** — nuovo stack **`python-nginx`** per servizi Python (FastAPI/uvicorn,
-  Flask) con unit systemd dietro reverse proxy nginx: nessun composer, nessuna
-  cartella scrivibile nel repo per default. Documentata la trappola del
-  `git reset --hard` che **ripristina un DB tracciato sopra i dati vivi**, con la
-  mitigazione (stato fuori dall'albero + symlink, verificando che il link sia
-  davvero un link: `ln -sfn` su una directory esistente crea il link *dentro* ed
-  esce `0`).
-- **1.8.0** — nuovo stack **`node-spring-nginx`** (SvelteKit adapter-node +
-  Spring Boot + microservizi, PostgreSQL, reverse proxy nginx): nessun composer,
-  build e restart dei servizi in `POST_INSTALL`, logica di progetto incapsulata in
-  un comando Java single-file, connessione DB parametrizzata dai properties del
-  backend anziché hardcodata.
-- **1.7.1** — docs: vhost nginx + PHP-FPM per `php-nginx` (document root
-  `public/`, `location ~ \.php$`, deny dei dotfile), troubleshooting "servito come
-  sorgente" / `502 Bad Gateway`.
-- **1.7.0** — nuovo passo `VERIFY`: comandi eseguiti come `TARGET_USER` dopo i
-  permessi, così il self-test valida l'ambiente come vero utente web (spostato
-  fuori da `POST_INSTALL`, che gira come root). `composer install` con
-  `COMPOSER_ALLOW_SUPERUSER=1`.
-- **1.6.0** — permessi più stretti: `WRITABLE_DIRS` con dir `750` / file `640`
-  (solo owner+group), così DB/log/sessioni non sono leggibili da tutti (era
-  `755`/`644`).
-- **1.5.1** — docs: prerequisiti PHP + Composer (Debian) per `php-nginx`.
-- **1.5.0** — fix "unable to open database file" su installazione fresca: i
-  `RUNTIME_DIRS` git-ignored (`storage/` e sottocartelle) vengono creati prima del
-  post-install, così la migrazione può aprire il DB SQLite.
-- **1.4.0** — flag `--no-db` per aggiornamenti di solo codice: salta i
-  `POST_INSTALL` marcati `db:`. Parser argomenti che accetta opzioni in qualunque
-  posizione.
-- **1.3.0** — multi-stack: nuovo parametro `STACK` (`php-nginx`, `static-nginx`,
-  `none`) che guida passi e cartelle scrivibili di default. Tutte le cartelle dei
-  permessi spostate nella config (`WRITABLE_DIRS` / `WRITABLE_DIRS_EXTRA`, niente
-  hardcoded). Migrazioni sostituite dall'array generico `POST_INSTALL`.
-- **1.2.0** — passo nginx irrobustito: esecuzione sotto root/`sudo` con i giusti
-  privilegi, abort senza reload su config invalida, suggerimenti mirati per errori
-  di config e fallimenti del servizio (unit mascherata, servizio giù, assenza di
-  systemd → fallback `nginx -s reload`).
-- **1.1.0** — pre-flight permessi: da root verifica tutti i prerequisiti
-  privilegiati (utenti/gruppi, percorsi scrivibili, chiave SSH, binari richiesti) e
-  aborta prima di qualunque modifica; se non root avvisa quali passi richiedono
-  `sudo`.
-- **1.0.0** — prima release: config parametriche per-progetto `conf/*.dep`;
-  clone/update, composer, migrate, permessi, reload nginx, email opzionale.
+## 2. Struttura delle cartelle
 
-### Storico 1.x — docker (`ddeploy.sh`)
+Convenzione consigliata, nel repository del **progetto**:
 
-- **1.0.0** — prima release: deploy Docker parametrico per-progetto via
-  `conf/*.ddep`, con la stessa architettura di `bare/deploy.sh`. Pre-flight
-  (docker/compose/daemon/env/rete), git pull opzionale, build, up, `POST_UP` via
-  `exec` (tag `db:` + `--no-db`), `HEALTHCHECK`, prune opzionale. Flag
-  `--no-build` e `--no-git`.
+```
+<progetto>/
+├── tools/
+│   ├── devops/                      copia dello strumento (o submodule)
+│   │   ├── deployer.sh
+│   │   └── .deps/                   (nascosta: serve `ls -a`)
+│   │       └── <progetto>.dep       LA config del progetto  ← la scrivi tu
+│   ├── postdeploy/
+│   │   ├── PostDeploy.java          il tool di provisioning ← lo scrivi tu
+│   │   └── README.md                doc del tool, accanto al tool
+│   ├── testenv.php                  il self-test ambiente   ← lo scrivi tu
+│   └── nginx/
+│       └── <progetto>.conf          vhost di riferimento
+├── database/
+│   ├── schema-v<N>.sql              baseline dello schema
+│   └── seed.sql                     dati iniziali (idempotenti)
+└── …                                il progetto vero e proprio
+```
+
+Due punti che contano:
+
+- **La documentazione del tool sta accanto al tool** (`tools/postdeploy/README.md`),
+  non solo nel README del progetto: chi debugga un deploy alle 2 di notte guarda lì.
+- **Lo strumento può stare altrove.** Sul server tipicamente è installato una volta
+  in `/opt/deployer/` e serve tutti i progetti; la copia in `tools/devops/` serve a
+  versionare la config accanto al codice. Le due cose non si escludono: il file
+  `.dep` è lo stesso.
+
+> Se copi lo strumento nel progetto, `.deps/` è dentro la copia. Se usi
+> l'installazione centralizzata, la config va in `/opt/deployer/.deps/`. In
+> entrambi i casi puoi puntare altrove con `DEPLOYER_CONF_DIR`.
+
+> **Dove prendere lo script.** Nel repository dello strumento sta in
+> `linux/debian/deployer.sh` (il percorso dichiara la piattaforma). **Quel
+> percorso non si replica** dove lo installi: `deployer.sh` e la sua `.deps/`
+> stanno accanto, come nell'albero qui sopra.
+
+---
+
+## 3. Il file di configurazione
+
+Parti dal template (`.deps/example.dep` o `.deps/example.ddep`) e compila. È un file
+bash `source`d: `KEY=value`, niente spazi attorno a `=`.
+
+### Campi obbligatori
+
+| Modalità | Obbligatori |
+|---|---|
+| **bare** (`.dep`) | `REPO_SSH_URL`, `TARGET_PATH`, e uno `STACK` valido |
+| **docker** (`.ddep`) | `PROJECT_ROOT` (assoluto), `SERVICE`, un `COMPOSE_FILE` esistente |
+
+Tutto il resto eredita i default dello stack. L'elenco completo dei parametri è
+nella [Parte I](#file-di-configurazione).
+
+### Esempio: progetto Laravel (bare)
+
+```bash
+STACK="php-laravel"
+
+REPO_SSH_URL="git@github.com:sebyone/progetto.git"
+REPO_SSH_KEY="/root/.ssh/id_ed25519_github"
+BRANCH="main"
+
+TARGET_PATH="/opt/www/progetto"
+TARGET_USER="www-data"
+TARGET_GROUP="www-data"
+
+# Provisioning, come root, in TARGET_PATH. L'ordine conta.
+POST_INSTALL=(
+  "npm ci && npm run build"           # asset: prima di tutto il resto
+  "db: php artisan migrate --force"   # tocca il DB -> tag 'db:'
+  "php artisan config:cache"
+  "php artisan route:cache"
+  "php artisan storage:link || true"
+)
+
+# Verifica, come TARGET_USER, dopo i permessi.
+VERIFY=( "php tools/testenv.php --no-mail" )
+
+# Verifica dall'esterno: prova vhost, TLS e routing.
+HTTP_CHECK=( "https://progetto.example.com/ 200" )
+
+# Cosa rimette in servizio il codice precedente dopo un rollback.
+ROLLBACK_CMDS=(
+  "php artisan migrate:rollback --force --step=1"
+  "php artisan config:cache"
+)
+
+NGINX_VHOST="/etc/nginx/sites-enabled/progetto"
+SITE_URL="https://progetto.example.com"
+```
+
+### Esempio: servizio multi-componente (bare)
+
+Quando il provisioning è complesso, **non gonfiare il `.dep`**: incapsula la
+logica in un tool di progetto e limitati a invocarlo. La config resta leggibile e
+il tool è testabile a mano.
+
+```bash
+STACK="node-spring-nginx"
+REPO_SSH_URL="git@github.com:sebyone/progetto.git"
+TARGET_PATH="/opt/www/progetto"
+
+POST_INSTALL=(
+  "java tools/postdeploy/PostDeploy.java build"
+  "java tools/postdeploy/PostDeploy.java restart"
+  "db: java tools/postdeploy/PostDeploy.java db --seed"
+)
+VERIFY=( "java tools/postdeploy/PostDeploy.java verify" )
+HTTP_CHECK=( "https://progetto.example.com/ 200" )
+```
+
+### Esempio: container (docker)
+
+```bash
+PROJECT_ROOT="/opt/www/progetto"       # ASSOLUTO e obbligatorio
+SERVICE="app"
+COMPOSE_FILE="docker/docker-compose.yml"
+ENV_FILE=".env"
+DOCKER_NETWORK="progetto-net"
+
+POST_UP=(
+  "db: php artisan migrate --force"
+  "php artisan config:cache"
+)
+HEALTHCHECK=( "php artisan about" )
+HTTP_CHECK=( "http://127.0.0.1:8080/up" "https://progetto.example.com/ 200" )
+```
+
+### Dove va cosa
+
+Sbagliare il passo è l'errore più comune. La regola:
+
+| Il comando… | Va in | Gira come | Quando |
+|---|---|---|---|
+| costruisce, migra, riavvia | `POST_INSTALL` / `POST_UP` | **root** / nel container | prima dei permessi |
+| tocca il database | idem, con prefisso **`db:`** | idem | saltabile con `--no-db` |
+| verifica l'ambiente dell'app | `VERIFY` | **`TARGET_USER`** | dopo i permessi |
+| verifica il servizio HTTP | `HTTP_CHECK` | dall'**host** | per ultimo |
+| rimette in servizio il codice vecchio | `ROLLBACK_CMDS` | come sopra | solo dopo un rollback |
+
+`POST_INSTALL` gira **come root e prima** dei permessi, così le migrazioni possono
+scrivere; `VERIFY` gira **come utente web e dopo**, così valida ciò che l'app viva
+vedrà davvero. Un controllo tipo «`storage/` è scrivibile?» messo in
+`POST_INSTALL` passa sempre (root scrive tutto) e non prova nulla.
+
+---
+
+## 4. Il contratto che i tool devono rispettare
+
+Vale per `postdeploy`, `testenv` e qualunque altro comando invocato dalla config,
+in **qualsiasi linguaggio**. Sono sei regole, e sono tutte load-bearing.
+
+### 4.1 Esci non-zero quando fallisci
+
+Lo strumento decide se abortire (e fare rollback) **solo** dal codice d'uscita. Un
+tool che stampa un errore ed esce `0` produce un deploy verde su un'applicazione
+rotta.
+
+Convenzione a tre livelli:
+
+| Codice | Significato |
+|---|---|
+| `0` | successo |
+| `1` | l'operazione è fallita |
+| `2` | invocazione errata (comando sconosciuto, argomenti mancanti) |
+
+In Java serve un `System.exit` esplicito: un'eccezione catturata e stampata **non**
+cambia il codice d'uscita.
+
+```java
+public static void main(String[] args) {
+    try {
+        // …
+    } catch (Exception e) {
+        err(e.getMessage() == null ? e.toString() : e.getMessage());
+        System.exit(1);          // senza questo, exit 0 = "tutto bene"
+    }
+}
+```
+
+In bash basta `set -euo pipefail` in testa; in PHP, `exit(1)` nei rami d'errore.
+
+### 4.2 Controlla il codice d'uscita di ogni processo figlio
+
+Se il tool lancia `npm`, `mvn`, `psql`, `systemctl`, un loro fallimento deve
+diventare un fallimento del tool. Centralizzalo in un helper, così non puoi
+dimenticartelo:
+
+```java
+static void run(Path cwd, Map<String,String> env, List<String> cmd) throws Exception {
+    log("  $ " + String.join(" ", cmd));
+    ProcessBuilder pb = new ProcessBuilder(cmd).inheritIO();   // output nel log del deploy
+    if (cwd != null) pb.directory(cwd.toFile());
+    pb.environment().putAll(env);
+    int code = pb.start().waitFor();
+    if (code != 0)
+        throw new IllegalStateException("comando fallito (exit " + code + "): " + String.join(" ", cmd));
+}
+```
+
+`inheritIO()` è deliberato: l'output di `npm`/`mvn` deve finire nel log del deploy,
+altrimenti quando lo strumento aborta non sai perché. (Bufferizzare e stampare
+solo in caso di successo è esattamente il contrario di quello che serve — e con un
+`mvn` verboso rischia anche il deadlock sulla pipe non drenata.)
+
+### 4.3 Lavora dalla root del progetto, con percorsi relativi
+
+Lo strumento esegue ogni comando dentro `TARGET_PATH` (`cd "$TARGET_PATH" && …`),
+quindi la **CWD è la root del repo**. Usa percorsi relativi (`database/schema.sql`,
+`frontend`, `backend`) e dichiaralo nell'help del tool. Se un file manca, fallisci
+con un messaggio che lo dica:
+
+```java
+if (!Files.exists(Path.of(SCHEMA_SQL)))
+    throw new IllegalStateException("schema non trovato: " + SCHEMA_SQL + " (CWD errata?)");
+```
+
+Non usare percorsi assoluti, né percorsi relativi al file del tool.
+
+### 4.4 Il primo token del comando deve essere un eseguibile su `PATH`
+
+Il pre-flight dello strumento estrae la **prima parola** di ogni entry di
+`POST_INSTALL`/`VERIFY` e verifica che sia su `PATH`, abortendo prima di toccare
+qualsiasi cosa. Quindi:
+
+```bash
+POST_INSTALL=( "java tools/postdeploy/PostDeploy.java build" )   # ✓ 'java' è su PATH
+POST_INSTALL=( "php tools/postdeploy.php build" )                # ✓ 'php'
+POST_INSTALL=( "bash tools/postdeploy.sh build" )                # ✓ 'bash'
+POST_INSTALL=( "./tools/postdeploy.sh build" )                   # ✗ non è un nome su PATH
+```
+
+Se preferisci lo script direttamente eseguibile, invocalo comunque con
+l'interprete davanti: risolve anche il bit `+x` perso in un clone e i CRLF.
+
+### 4.5 Nessuna credenziale hardcoded, nessuna password sulla riga di comando
+
+Il tool deve **derivare** la connessione dalla configurazione del progetto, non
+duplicarla: altrimenti dev, staging e produzione divergono in silenzio e un
+redeploy scrive sul database sbagliato.
+
+Il pattern reale, con precedenze esplicite:
+
+```java
+static final String PROP_DIR = System.getProperty("prop.dir", "backend/src/main/resources");
+
+Properties base = loadProps(Path.of(PROP_DIR, "application.properties"));
+String profile = firstNonBlank(
+        System.getenv("SPRING_PROFILES_ACTIVE"),                  // 1. ambiente
+        base.getProperty("spring.profiles.active"),                // 2. file base
+        "postgres");                                              // 3. default
+Properties prof = loadProps(Path.of(PROP_DIR, "application-" + profile + ".properties"));
+String url = pick(prof, base, "spring.datasource.url");           // profilo > base
+if (url == null || !url.startsWith("jdbc:postgresql://"))
+    throw new IllegalStateException("spring.datasource.url non trovato (" + PROP_DIR + ", profilo " + profile + ")");
+```
+
+La password va passata **nell'ambiente del processo figlio**, mai come argomento
+(finirebbe in `ps` e nel log del deploy), e mascherata nelle diagnostiche:
+
+```java
+Map<String,String> env() { return pass == null || pass.isEmpty() ? Map.of() : Map.of("PGPASSWORD", pass); }
+// e in stampa:  "pass = " + (pass == null || pass.isEmpty() ? "<vuota>" : "***")
+```
+
+### 4.6 Offri un sottocomando diagnostico che non tocca nulla
+
+Un `config` (o `--show`, `--check`) che risolve e stampa tutto — connessione DB
+risolta, profilo attivo, percorsi, servizi — **senza** accedere al database né
+modificare niente. È il modo più economico di rispondere a «perché sta scrivendo
+sul DB sbagliato?», e si può lanciare in produzione senza pensarci.
+
+---
+
+## 5. `postdeploy` — provisioning
+
+Il tool che costruisce, migra e riavvia. Serve appena il provisioning supera un
+paio di comandi: `POST_INSTALL` deve restare una lista di invocazioni leggibili,
+non uno script bash annidato in un array.
+
+### Perché un solo file, senza dipendenze
+
+Il tool deve funzionare **prima** che il progetto sia costruito — è lui che lo
+costruisce. Se richiede una build (un modulo Maven, un `pom.xml`, dei pacchetti
+npm), non è disponibile esattamente quando serve. Quindi: **un file, solo la
+libreria standard, nessun passo di build.**
+
+- Java (JDK 21+): `java tools/postdeploy/PostDeploy.java <cmd>` — esecuzione
+  diretta del sorgente, nessuna compilazione.
+- PHP: `php tools/postdeploy.php <cmd>`.
+- Bash: `bash tools/postdeploy.sh <cmd>`, con `set -euo pipefail`.
+
+`npm`, `mvn`, `psql`, `systemctl` si invocano come processi esterni, non si
+linkano.
+
+### Sottocomandi consigliati
+
+Modello collaudato — adatta i nomi, mantieni la separazione:
+
+| Comando | Fa | Distruttivo |
+|---|---|---|
+| `build` | build del frontend e del backend (`npm ci && npm run build`, `mvn package`) | no |
+| `restart` | riavvia i servizi, **tutti in una sola invocazione** | no |
+| `db [--seed]` | applica la baseline **solo se lo schema è assente**; semina solo con `--seed` | no |
+| `seeder` | solo seeding; **rifiuta** di girare se lo schema manca | no |
+| `migrate [--seed]` | applica sempre la baseline (DROP + CREATE) | **SÌ** |
+| `config` | stampa la connessione risolta, non accede al DB | no |
+| `verify` | health-check HTTP con retry | no |
+| `help` | uso, e la nota che la CWD deve essere la root | no |
+
+Due dettagli non ovvi:
+
+- **Riavvia i servizi in un colpo solo** — `systemctl restart a b c`, non tre
+  chiamate: sequenziali lasciano finestre con metà stack su e metà giù.
+- **Il comando distruttivo non va nel flusso automatico.** `migrate` esiste per i
+  rebuild consapevoli, lanciati a mano. Nel `.dep` mettilo al massimo come
+  commento. Nel flusso ci va `db`, che è guardato.
+
+### Costanti in testa, non sparse
+
+Portare il tool su un nuovo progetto deve significare cambiare otto righe:
+
+```java
+static final String[] SERVICES     = { "progetto-backend", "progetto-frontend" };
+static final String   SCHEMA_SQL   = "database/schema-v8.sql";
+static final String   SEED_SQL     = "database/seed.sql";
+static final String   BACKEND_HEALTH = "http://127.0.0.1:8084/actuator/health";
+static final String   PROP_DIR     = System.getProperty("prop.dir", "backend/src/main/resources");
+```
+
+### Log attribuibile
+
+Prefissa ogni riga, stdout per il normale e stderr per gli errori, ed echo di ogni
+shell-out. Le righe finiscono mescolate nel log dello strumento: devono dire da
+dove vengono.
+
+```java
+static void log(String s) { System.out.println("[postdeploy] " + s); }
+static void err(String s) { System.err.println("[postdeploy] ERRORE: " + s); }
+```
+
+### `verify`: il retry sta qui, non nello strumento
+
+Un health-check lanciato subito dopo `systemctl restart` fallisce quasi sempre —
+Spring Boot ci mette decine di secondi. Il budget di tentativi è responsabilità
+del tool, che conosce i suoi servizi:
+
+```java
+for (int i = 1; i <= attempts; i++) {
+    try {
+        HttpResponse<Void> r = client.send(req, HttpResponse.BodyHandlers.discarding());
+        if (r.statusCode() >= 200 && r.statusCode() < 400) { log("  " + name + " raggiungibile"); return; }
+    } catch (Exception ignore) { /* non ancora pronto */ }
+    Thread.sleep(2000);
+}
+throw new IllegalStateException(name + " non risponde dopo " + attempts + " tentativi: " + url);
+```
+
+Tre cose da copiare: budget **asimmetrici** per servizio (backend lento, sidecar
+veloce), banda di successo **2xx–3xx** (un `302` verso il login significa che il
+servizio è su), e timeout di connessione/richiesta, così un socket appeso non si
+mangia tutto il budget. Il budget deve essere **finito**: un retry infinito
+appende il deploy invece di abortirlo.
+
+> `HTTP_CHECK` nella config e `verify` nel tool non si escludono: `verify` prova i
+> servizi **interni** (`127.0.0.1:8084`), `HTTP_CHECK` prova la catena **pubblica**
+> (vhost, TLS, routing). Servono entrambi.
+
+---
+
+## 6. `testenv` — verifica come utente web
+
+Il self-test dell'ambiente, invocato da `VERIFY` e quindi eseguito **come
+`TARGET_USER`**. È il controllo che distingue «il deploy è finito» da «l'app
+funziona»: gira come l'utente del web server, dopo che i permessi sono stati
+applicati, quindi vede esattamente quello che vedrà l'applicazione viva.
+
+### Cosa deve controllare
+
+- **Runtime** — versione dell'interprete, e le **estensioni** che l'app usa
+  davvero (`pdo_sqlite`/`pdo_pgsql`, `mbstring`, `curl`, `openssl`).
+- **Scrivibilità** — ogni cartella che l'app scrive: prova a **creare e cancellare
+  un file**, non fidarti di `is_writable()`. Con ACL, `noexec` o mount read-only,
+  i due esiti divergono.
+- **Database** — connessione con le credenziali reali del progetto, e schema
+  presente alla versione attesa.
+- **Configurazione** — le variabili obbligatorie ci sono e non sono i placeholder
+  del template (`APP_KEY` generata, segreti non vuoti).
+- **Web server** — il socket PHP-FPM atteso esiste e il processo è attivo; è il
+  controllo che intercetta il `502 Bad Gateway` prima dell'utente.
+- **Effetti collaterali, dietro un flag** — se il tool sa mandare una mail di
+  prova, `--no-mail` deve poterla sopprimere. La config usa quel flag
+  (`VERIFY=( "php tools/testenv.php --no-mail" )`): un deploy automatico non deve
+  spedire posta a ogni pubblicazione.
+
+### Forma
+
+```php
+#!/usr/bin/env php
+<?php
+// tools/testenv.php — self-test dell'ambiente. CWD = root del progetto.
+// Uso: php tools/testenv.php [--no-mail]
+// Esce 0 se tutto passa, 1 al primo controllo fallito.
+
+$noMail = in_array('--no-mail', $argv, true);
+$fail   = 0;
+
+function ok(string $m): void  { echo "  [ok]   $m\n"; }
+function bad(string $m): void { global $fail; fwrite(STDERR, "  [FAIL] $m\n"); $fail++; }
+
+// Estensioni richieste
+foreach (['pdo_pgsql', 'mbstring', 'curl', 'openssl'] as $ext) {
+    extension_loaded($ext) ? ok("estensione $ext") : bad("estensione $ext mancante");
+}
+
+// Scrivibilità reale: crea e cancella, non solo is_writable()
+foreach (['storage', 'storage/logs', 'bootstrap/cache'] as $dir) {
+    $probe = "$dir/.deploy-probe";
+    if (@file_put_contents($probe, 'x') !== false && @unlink($probe)) {
+        ok("scrivibile: $dir (come " . get_current_user() . ")");
+    } else {
+        bad("NON scrivibile: $dir (come " . get_current_user() . ")");
+    }
+}
+
+// … connessione DB, versione schema, config obbligatoria, socket FPM …
+
+if ($fail > 0) {
+    fwrite(STDERR, "\n$fail controllo/i falliti — l'utente dell'app non soddisfa i requisiti.\n");
+    exit(1);                       // aborta il deploy (e innesca il rollback)
+}
+echo "\nTutti i controlli passati.\n";
+exit(0);
+```
+
+Esegui **tutti** i controlli e riporta il totale, invece di fermarti al primo: un
+solo deploy ti dice tutto quello che manca. Ma esci comunque non-zero.
+
+> **Sui progetti senza PHP** vale identico, cambiando linguaggio: il ruolo
+> `VERIFY` è «un comando che gira come utente web e valida l'ambiente». Nei
+> progetti Java quel ruolo lo copre il sottocomando `verify` di `PostDeploy`.
+
+---
+
+## 7. Migrazioni e dati: idempotenza
+
+Il deploy **rigira su ogni pubblicazione**. Tutto ciò che sta in `POST_INSTALL`
+deve poter girare N volte senza danni.
+
+### Lo schema: guardia interrogata, non presunta
+
+Distinguere il caso «prima installazione» da «redeploy» va fatto **interrogando lo
+stato reale del database**, non con un file marker né spargendo
+`CREATE TABLE IF NOT EXISTS`:
+
+```java
+// schema_info leggibile e non vuoto => schema presente.
+static boolean schemaPresent(Db c) {
+    try {
+        Proc p = capture(c.env(), psql(c, "-tAc", "SELECT version FROM schema_info LIMIT 1"));
+        return p.exit == 0 && !p.out.trim().isEmpty();
+    } catch (Exception e) {
+        return false;          // tabella assente => psql esce non-zero => schema assente
+    }
+}
+```
+
+Devono valere **entrambe** le condizioni: `psql` esce `0` **e** l'output non è
+vuoto. `-tAc` (tuples-only, unaligned) rende l'output confrontabile con un
+`trim()`.
+
+Poi il ramo è banale:
+
+```java
+if (full)                    { /* migrate: DROP + CREATE, distruttivo */ }
+else if (schemaPresent(c))   { log("Schema già presente — baseline NON riapplicata"); }
+else                         { /* prima installazione: applica la baseline */ }
+```
+
+### `ON_ERROR_STOP=1`: l'omissione più costosa
+
+`psql` esce **`0`** anche dopo che singoli statement sono falliti. Senza questo
+flag, una migrazione rotta produce un deploy verde su uno schema incompleto:
+
+```java
+run(null, c.env(), psql(c, "-v", "ON_ERROR_STOP=1", "-f", file));
+```
+
+È una riga. È la più importante di tutta la guida.
+
+### I dati: idempotenti nel SQL
+
+Il seeding va reso ripetibile **nel SQL**, non con logica nel tool: id espliciti e
+`ON CONFLICT DO NOTHING` **senza target**, così qualunque collisione di PK o
+UNIQUE viene assorbita senza abortire la transazione. Dopo aver inserito id
+espliciti, **riallinea le sequenze IDENTITY**, o il primo insert applicativo
+esplode.
+
+### Lo stato che non deve tornare indietro
+
+Il deploy fa `git reset --hard`. Qualunque cosa che il servizio **scrive** dentro
+`TARGET_PATH` viene riportata indietro a ogni pubblicazione. Il caso peggiore è il
+file **tracciato**: git ripristina attivamente la copia committata **sopra i dati
+vivi**, senza un errore.
+
+Quindi, per DB SQLite, upload e cache:
+
+- **Tienili fuori dall'albero** (es. `/var/lib/<progetto>/`) e collegali con un
+  symlink;
+- verifica che il link **sia** un link: `ln -sfn` su una directory esistente crea
+  il link *dentro* di essa ed esce `0`, fallendo in silenzio;
+- oppure elencali in `WRITABLE_DIRS`/`RUNTIME_DIRS` **solo** se sono davvero
+  git-ignored e ricostruibili.
+
+---
+
+## 8. Rollback: cosa deve fornire il progetto
+
+Se un passo fallisce dopo la sostituzione del codice, lo strumento ripristina il
+commit precedente. Per default riesegue i comandi `POST_INSTALL` **già riusciti**
+(esclusi quello fallito e i `db:`). Al progetto restano due responsabilità.
+
+**1. Dichiarare `ROLLBACK_CMDS` se il codice vecchio ha bisogno di qualcosa** —
+un rebuild, un restart, una cache ricostruita:
+
+```bash
+ROLLBACK_CMDS=(
+  "java tools/postdeploy/PostDeploy.java build"
+  "java tools/postdeploy/PostDeploy.java restart"
+)
+```
+
+**2. Decidere cosa fare dello schema.** Il rollback riporta indietro **solo il
+codice**: le migrazioni non si annullano rieseguendole. Se il tuo deploy migra il
+DB, hai due strade oneste:
+
+- **Migrazioni retrocompatibili** — il codice nuovo funziona sullo schema vecchio e
+  viceversa (aggiungi colonne nullable, non rinominare né droppare nella stessa
+  release). Il rollback del solo codice basta. È la strada consigliata.
+- **Rollback esplicito dello schema** in `ROLLBACK_CMDS`
+  (`migrate:rollback --step=1`, o un `down` scritto a mano). Funziona, ma va
+  testato: una `down` mai eseguita è una `down` rotta.
+
+Se non fai né l'una né l'altra, sappilo: dopo un rollback il codice vecchio girerà
+sullo schema nuovo. A volte va bene, a volte no — ma è una decisione, non un caso.
+
+---
+
+## 9. Prima pubblicazione
+
+Sul server, in ordine. Ogni passo verifica il precedente — sostituisci il nome del
+progetto nella prima riga e il resto è copiabile così com'è:
+
+```bash
+PROG=progetto                                      # il nome del tuo progetto
+
+# 1. Prerequisiti dello stack (una volta): interprete, estensioni, nginx,
+#    Composer/Node/JDK, DB. Vedi la Parte I, sezione STACK.
+
+# 2. Config in posizione, e lo strumento la vede
+sudo cp "$PROG.dep" /opt/deployer/.deps/
+sudo chmod 600 "/opt/deployer/.deps/$PROG.dep"      # è codice privilegiato
+/opt/deployer/deployer.sh --list                   # deve elencare il progetto
+
+# 3. Prova a vuoto: nessuna modifica, ma valida config e pre-flight
+sudo /opt/deployer/deployer.sh "$PROG" --dry-run
+
+# 4. Predisponi vhost nginx e unit systemd (una volta), poi:
+sudo nginx -t
+
+# 5. Primo deploy, senza toccare il DB: isola i problemi di codice/permessi
+sudo /opt/deployer/deployer.sh "$PROG" --no-db
+
+# 6. Verifica la connessione al DB risolta dal tool, prima di migrare
+cd "/opt/www/$PROG" && java tools/postdeploy/PostDeploy.java config
+
+# 7. Deploy completo
+sudo /opt/deployer/deployer.sh "$PROG"
+
+# 8. Storico: da qui in poi --rollback ha un bersaglio
+sudo /opt/deployer/deployer.sh "$PROG" --history
+```
+
+Il passo 5 conviene sempre: separa «il codice non si costruisce / i permessi sono
+sbagliati» da «la migrazione fallisce», che è la metà dei primi deploy.
+
+---
+
+## 10. Errori tipici
+
+Raccolti dai deploy reali, in ordine di quanto costano.
+
+| # | Errore | Conseguenza | Rimedio |
+|---|---|---|---|
+| 1 | `psql` senza `-v ON_ERROR_STOP=1` | Migrazione rotta, **deploy verde**, schema incompleto | Aggiungi il flag |
+| 2 | Comando distruttivo in `POST_INSTALL` | Ogni redeploy azzera i dati dell'ambiente | Nel flusso solo il comando guardato; il distruttivo a mano |
+| 3 | Tool che esce `0` dopo un errore | Lo strumento non aborta, nessun rollback | `System.exit(1)` / `exit 1` espliciti |
+| 4 | Exit code dei processi figli ignorato | `npm`/`mvn`/`systemctl` falliti passano inosservati | Un helper `run()` che solleva su exit ≠ 0 |
+| 5 | Manca il tag `db:` sui comandi che scrivono sul DB | `--no-db` scrive comunque: non è più un update di solo codice | Prefissa `db:` |
+| 6 | Stato scrivibile dentro `TARGET_PATH` e **tracciato** | `git reset --hard` ripristina il file committato **sopra i dati vivi** | Stato fuori dall'albero + symlink verificato |
+| 7 | Credenziali DB hardcoded nel tool | Ambienti divergenti, scritture sul DB sbagliato | Derivale dalla config del progetto |
+| 8 | Password come argomento di `psql` | Credenziali in `ps` e nel log del deploy | `PGPASSWORD` nell'ambiente del figlio |
+| 9 | Health-check senza retry | Fallisce quasi sempre dopo un restart | Retry con budget finito, banda 2xx–3xx |
+| 10 | Controlli d'ambiente in `POST_INSTALL` | Passano come root, l'app fallisce come `www-data` | Spostali in `VERIFY` |
+| 11 | Primo token non su `PATH` (`./tools/x.sh`) | Il pre-flight aborta il deploy | `bash tools/x.sh`, `php …`, `java …` |
+| 12 | Il tool ha bisogno di una build | Non è disponibile proprio quando serve | File unico, solo libreria standard |
+| 13 | Percorsi assoluti o relativi al file del tool | Funziona in locale, rompe sul server | Relativi alla root; la CWD è garantita |
+| 14 | Seed non idempotente | Il secondo deploy aborta su collisione di PK | `ON CONFLICT DO NOTHING` + riallinea le sequenze |
+| 15 | Output dei figli bufferizzato | Il deploy aborta e non sai perché | `inheritIO()` |
+| 16 | Servizi riavviati uno per uno | Finestre con metà stack giù | `systemctl restart a b c` |
+| 17 | `testenv` che manda mail a ogni deploy | Posta a ogni pubblicazione | Flag `--no-mail`, usato nella config |
+
+---
+
+## Riferimenti
+
+- **[INSTALL.md](../INSTALL.md)** — scaricare e installare lo strumento su Linux.
+- **[CHANGELOG.md](../CHANGELOG.md)** — storico delle versioni e note di migrazione.
+- **`.deps/example.dep` / `.deps/example.ddep`** — i template commentati da cui
+  partire, accanto allo script (`linux/debian/.deps/` nel repository).
+- **`./deployer.sh --help`** — comandi, opzioni, passi del deploy ed esempi,
+  sempre allineati alla versione installata.

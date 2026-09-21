@@ -1,6 +1,9 @@
 # =============================================================================
 # Template .ddep — MODE docker: app in container (Docker Compose).
-# Copia questo file in conf/<progetto>.ddep e adattalo.
+# Ambito: ambienti di TEST / STAGE / LOCALE. Non per la produzione, che si
+# installa dai pacchetti di rilascio e non dalla repo di sviluppo.
+# Copia questo file in .deps/<progetto>.ddep e adattalo (la cartella .deps è
+# nascosta: usa "ls -a" per vederla).
 #
 #     ./deployer.sh <progetto>               deploy completo (build + up + post-up)
 #     ./deployer.sh <progetto> --no-build    riavvia senza ricostruire l'immagine

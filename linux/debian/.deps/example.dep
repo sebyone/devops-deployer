@@ -1,6 +1,9 @@
 # =============================================================================
 # Template .dep — MODE bare: app installata sul server (nginx + PHP-FPM/systemd).
-# Copia questo file in conf/<progetto>.dep e adattalo.
+# Ambito: ambienti di TEST / STAGE / LOCALE. Non per la produzione, che si
+# installa dai pacchetti di rilascio e non dalla repo di sviluppo.
+# Copia questo file in .deps/<progetto>.dep e adattalo (la cartella .deps è
+# nascosta: usa "ls -a" per vederla).
 #
 #     ./deployer.sh <progetto>              deploy completo
 #     ./deployer.sh <progetto> --no-db      solo codice/asset: salta i 'db:'

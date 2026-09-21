@@ -3,12 +3,26 @@ set -euo pipefail
 
 # =============================================================================
 #  Sebyone S.r.l. — https://sebyone.it
-#  Parametric deploy tool — bare-metal (nginx/systemd) and Docker Compose
+#  Parametric deploy tool for TEST / STAGING / LOCAL environments
+#  — bare-metal (nginx/systemd) and Docker Compose
 # -----------------------------------------------------------------------------
 #  File     : deployer.sh
-#  Version  : 2.0.0
+#  Version  : 2.1.0
 #  Author   : Paolo Lo Giacco <p.logacco@sebyone.it>
 #  License  : proprietary — © 2026 Sebyone S.r.l. All rights reserved.
+# -----------------------------------------------------------------------------
+#  SCOPE — NOT FOR PRODUCTION.
+#  This tool deploys a project straight from its GitHub development repository
+#  (git clone / fetch + reset --hard on a branch) onto test, staging and local
+#  environments. That is deliberately a development workflow: it publishes
+#  whatever a branch currently holds, not a versioned, signed, reproducible
+#  artifact.
+#
+#  Production is installed from RELEASE PACKAGES, not from a development repo:
+#  a build produces a versioned artifact, that artifact is what gets tested,
+#  approved and installed, and the same bytes go to every production host. Do
+#  not point this tool at a production environment — a `git reset --hard` on a
+#  moving branch gives no guarantee about what is being published.
 # -----------------------------------------------------------------------------
 #  One script, many projects, two runtimes. The configuration file decides which:
 #
@@ -16,26 +30,31 @@ set -euo pipefail
 #      ./deployer.sh <project> --rollback go back to the previous deploy
 #      ./deployer.sh --update             fetch the latest deployer.sh
 #
-#  The config is a bash file `source`d from  <script-dir>/conf/<project>.<ext> :
+#  The config is a bash file `source`d from  <script-dir>/.deps/<project>.<ext> :
 #
-#      conf/<project>.dep    MODE=bare    — app on the server (nginx + PHP-FPM /
+#      .deps/<project>.dep    MODE=bare   — app on the server (nginx + PHP-FPM /
 #                                           systemd), provisioned in TARGET_PATH
-#      conf/<project>.ddep   MODE=docker  — app in containers (Docker Compose)
+#      .deps/<project>.ddep   MODE=docker — app in containers (Docker Compose)
 #
 #  The extension picks the mode; a `.dep` may also set MODE explicitly. Steps
 #  common to both modes (config loading, git checkout, rollback state, POST_*,
 #  verification, --update) are shared — only the runtime-specific steps branch.
-#  See conf/example.dep and conf/example.ddep.
+#  See .deps/example.dep and .deps/example.ddep.  (.deps is a dotted directory:
+#  it is hidden from a plain `ls` — use `ls -a`.)
 # =============================================================================
 
-DEPLOYER_VERSION="2.0.0"
+DEPLOYER_VERSION="2.1.0"
 
 # Canonical source of the tool: --update fetches this file and replaces itself.
-DEPLOYER_UPDATE_URL="https://raw.githubusercontent.com/sebyone/devops-deployer/main/deployer.sh"
+# The path carries the target platform (linux/debian): the tool is built and
+# tested for Debian, and a future port lives beside it, not on top of it.
+# DEPLOYER_UPDATE_URL overrides it — needed when the private repo is reachable
+# only through a URL carrying a token.
+DEPLOYER_UPDATE_URL="${DEPLOYER_UPDATE_URL:-https://raw.githubusercontent.com/sebyone/devops-deployer/main/linux/debian/deployer.sh}"
 
 SCRIPT_PATH="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/$(basename "${BASH_SOURCE[0]}")"
 SCRIPT_DIR="$(dirname "$SCRIPT_PATH")"
-CONF_DIR="${DEPLOYER_CONF_DIR:-$SCRIPT_DIR/conf}"
+CONF_DIR="${DEPLOYER_CONF_DIR:-$SCRIPT_DIR/.deps}"
 # Rollback bookkeeping: one small file per project, written before the first
 # change and read by --rollback. Kept next to the tool so it survives a
 # `reset --hard` inside the project tree.
@@ -70,10 +89,17 @@ show_help() {
   cat <<EOF
 deployer.sh v$DEPLOYER_VERSION — Sebyone S.r.l.
 
-  Parametric deploy tool: one script, many projects, two runtimes. Each project
-  is described by a configuration file, and its extension picks the mode:
+  Parametric deploy tool for TEST, STAGING and LOCAL environments: one script,
+  many projects, two runtimes. Each project is described by a configuration
+  file, and its extension picks the mode:
     <project>.dep    bare    app provisioned on the server (nginx + PHP-FPM / systemd)
     <project>.ddep   docker  app in containers (Docker Compose)
+
+  NOT FOR PRODUCTION. It deploys straight from a GitHub development repository
+  (fetch + reset --hard on a branch), so it publishes whatever that branch holds
+  right now — not a versioned, reproducible artifact. Production is installed
+  from release packages: build a versioned artifact, test and approve that
+  artifact, install the same bytes on every production host.
 
   Author   : Paolo Lo Giacco <p.logacco@sebyone.it>
   Company  : Sebyone S.r.l. — https://sebyone.it
@@ -85,11 +111,13 @@ USAGE
   $0 <project> --rollback       go back to the previous successful deploy
   $0 <project> --history        show the recorded deploy history
   $0 --update                   update this script from the Sebyone repository
-  $0 --list                     list the configured projects and their mode
+  $0 --list                     list the projects that have a config in .deps
   $0 --help                     this help
   $0 --version                  print the version
 
-  <project> is the config's base name, or a path to a .dep/.ddep file.
+  <project> is the base name of a config in the .deps directory, or a path to a
+  .dep/.ddep file. --list prints exactly those base names, with the mode each
+  extension selects; the shipped example.* templates are left out.
 
 OPTIONS
   Both modes
@@ -119,6 +147,14 @@ DEPLOY STEPS
   previously live commit is restored and put back in service. Migrations are NOT
   undone — declare that in ROLLBACK_CMDS if the project needs it.
 
+CONFIGURATION
+  One file per project, next to the tool:
+    $CONF_DIR/<project>.dep     bare
+    $CONF_DIR/<project>.ddep    docker
+  Note the leading dot: .deps is hidden from a plain 'ls' — use 'ls -a'. Start
+  from the example.dep / example.ddep templates shipped there. Configs are bash
+  files, sourced and run as root: keep them mode 600, owned by root.
+
 ROLLBACK & HISTORY
   One line per successful deploy in:
     $STATE_DIR/<project>.history
@@ -127,8 +163,11 @@ ROLLBACK & HISTORY
   lose the history and with it --rollback.
 
 ENVIRONMENT
-  DEPLOYER_CONF_DIR    config directory   (default: $SCRIPT_DIR/conf)
+  DEPLOYER_CONF_DIR    config directory   (default: $SCRIPT_DIR/.deps)
   DEPLOYER_STATE_DIR   deploy state dir   (default: $SCRIPT_DIR/.state)
+  DEPLOYER_UPDATE_URL  source of --update (default: the Sebyone repository,
+                       linux/debian/deployer.sh) — set it to a URL carrying a
+                       token when the private repo is not reachable otherwise
 
 EXAMPLES
   sudo $0 shareforces                 # full deploy (with migrations)
@@ -145,10 +184,12 @@ EXAMPLES
 
 DOCUMENTATION
   In the devops-deployer repository:
-    docs/DEPLOYER.md             full reference — parameters, stacks,
-                                 prerequisites, troubleshooting
-    docs/ONBOARDING-PROGETTO.md  how to make a new project deployable:
-                                 folders, config, postdeploy / testenv tools
+    INSTALL.md                   download and install on Linux
+    docs/DEPLOYER.md             the guide, in two parts: the tool (parameters,
+                                 stacks, prerequisites, troubleshooting) and how
+                                 to make a new project deployable (folders,
+                                 config, postdeploy / testenv tools)
+    CHANGELOG.md                 version history and migration notes
 EOF
   echo
   list_projects_stdout
@@ -171,7 +212,7 @@ list_projects_stdout() {
     esac
   done
   [[ "$found" == "yes" ]] || echo "CONFIGURED PROJECTS
-  (none in $CONF_DIR — copy conf/example.dep or conf/example.ddep to start)"
+  (none in $CONF_DIR — copy example.dep or example.ddep there to start)"
 }
 
 list_projects() { list_projects_stdout >&2; }
@@ -265,7 +306,7 @@ if [[ -z "$PROJECT" ]]; then
 fi
 
 # ── Config lookup: the extension picks the mode ───────────────────────────────
-# Accept a bare project name (conf/<name>.dep or .ddep — .dep wins if both
+# Accept a bare project name (.deps/<name>.dep or .ddep — .dep wins if both
 # exist) or a direct path to a config file.
 CONF_FILE=""
 MODE=""

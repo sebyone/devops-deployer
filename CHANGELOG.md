@@ -1,0 +1,189 @@
+# Changelog
+
+> **Sebyone S.r.l.** — <https://sebyone.it> · `deployer.sh`
+> © 2026 Sebyone S.r.l. — proprietary, all rights reserved.
+
+Storico delle versioni dello strumento. La versione installata si legge con
+`./deployer.sh --version`; l'aggiornamento si fa con `./deployer.sh --update`
+(vedi [INSTALL.md](INSTALL.md)).
+
+Fino alla 1.x lo strumento erano due script separati, `bare/deploy.sh` e
+`docker/ddeploy.sh`, numerati indipendentemente: i loro storici sono in coda,
+sotto [Storico 1.x](#storico-1x--bare-deploysh).
+
+---
+
+## Versioni
+
+- **2.1.0** — rename della cartella delle configurazioni, riorganizzazione del
+  repository e della documentazione, ambito dichiarato.
+
+  > **⚠️ Aggiornando da 2.0.0 servono due passaggi manuali, uno per server.** Il
+  > numero minore di versione non li segnala da solo: falli entrambi, in
+  > quest'ordine, **prima** di aspettarti che un deploy funzioni.
+  >
+  > ```bash
+  > cd /opt/deployer
+  >
+  > # 1. Lo script si scarica da un percorso nuovo: il --update della 2.0.0
+  > #    punta ancora a quello vecchio e fallisce (senza toccare nulla).
+  > sudo wget -O deployer.sh \
+  >   https://raw.githubusercontent.com/sebyone/devops-deployer/main/linux/debian/deployer.sh
+  > sudo chmod +x deployer.sh && ./deployer.sh --version     # deve dire v2.1.0
+  >
+  > # 2. Le configurazioni ora si cercano in .deps, non più in conf.
+  > sudo mv conf .deps
+  > ./deployer.sh --list                                     # deve rielencare i progetti
+  > ```
+  >
+  > Dal 2.1.0 in poi `./deployer.sh --update` funziona di nuovo da solo. Se
+  > preferisci non spostare la cartella, tienila dov'è e valorizza
+  > `DEPLOYER_CONF_DIR=/opt/deployer/conf`.
+
+  **Configurazioni in `.deps` (era `conf`).** La cartella sta sempre accanto allo
+  script, e `DEPLOYER_CONF_DIR` continua a sovrascriverne il percorso. Il punto
+  iniziale la rende **nascosta**: un `ls` normale non la mostra, serve `ls -a`.
+  Finché le config non vengono spostate, `--list` non elenca nulla e ogni deploy
+  fallisce con «config file not found». `--list` resta il comando per vedere i
+  progetti configurati, ora dichiarando che legge da `.deps`; `--help` guadagna
+  una sezione **CONFIGURATION** con i percorsi effettivi e la nota sulla cartella
+  nascosta.
+
+  **Layout del repository.** `deployer.sh` e i template delle configurazioni si
+  spostano in **`linux/debian/`**: il percorso dichiara la piattaforma per cui lo
+  strumento è costruito e provato, e una porta su un'altra piattaforma può stare
+  di fianco invece che al posto di questa. Lo script e la sua cartella di config
+  restano accanto, come una volta installati. **Sui server il layout non cambia**
+  (`/opt/deployer` con `.deps/` e `.state/` accanto): cambia solo **da dove si
+  scarica**, perché gli URL `raw` ora includono `linux/debian/`. Nuovo
+  **`DEPLOYER_UPDATE_URL`** come variabile d'ambiente, per puntare `--update` a un
+  URL che porta un token quando il repo privato non è raggiungibile altrimenti.
+
+  **Ambito dichiarato: test, stage e locale, non produzione.** Nessun cambiamento
+  di comportamento — lo strumento ha sempre pubblicato dalla repository GitHub di
+  sviluppo (`fetch` + `reset --hard` su un ramo), portando sull'ambiente lo stato
+  corrente del ramo e non un artefatto versionato e riproducibile. Ora lo dicono
+  anche `--help`, l'intestazione dello script, il README, `INSTALL.md`, la guida e
+  i template, così l'ambito non va dedotto dal codice. La produzione si installa
+  **dai pacchetti di rilascio**: una build produce un artefatto versionato,
+  quell'artefatto viene testato e approvato, e gli stessi byte vengono installati
+  su ogni macchina. È un percorso diverso, che questo strumento non copre.
+
+  **Documentazione riorganizzata.** `DEPLOYER.md` e `ONBOARDING-PROGETTO.md`
+  diventano un'unica guida in due parti — *Lo strumento* e *Rendere compatibile un
+  progetto* — in [docs/DEPLOYER.md](docs/DEPLOYER.md): erano due documenti che si
+  rimandavano a vicenda a ogni sezione, e il confine tra «cosa fa lo strumento» e
+  «cosa deve fornire il progetto» cadeva in mezzo alle stesse spiegazioni. Nuovi
+  [INSTALL.md](INSTALL.md) (scaricare e installare su Linux, sintetico) e questo
+  `CHANGELOG.md`, estratto dalla guida.
+
+- **2.0.0** — **unificazione**: `bare/deploy.sh` (1.10.0) e `docker/ddeploy.sh`
+  (1.0.0) diventano un solo `deployer.sh` in root, con **una sola versione**. La
+  modalità è scelta dall'estensione della config (`.dep` → bare, `.ddep` →
+  docker); config, checkout git, `--no-db`, rollback, storico, `HTTP_CHECK` e
+  `--update` sono codice condiviso, e solo i passi specifici del runtime
+  divergono. Le cartelle `bare/` e `docker/` sono rimosse; i template stanno in
+  `conf/`.
+
+  Nuovo: **rollback**. Il commit in servizio viene registrato prima di ogni
+  modifica; se un passo successivo alla sostituzione del codice fallisce, quel
+  commit viene ripristinato e rimesso in servizio (`ROLLBACK_CMDS`, o i
+  `POST_INSTALL` già riusciti — escluso quello fallito e i `db:`; in docker
+  sempre build + up dai sorgenti ripristinati). `--rollback` torna al deploy
+  precedente a richiesta, `--history` mostra i deploy registrati
+  (`.state/<progetto>.history`, `KEEP_HISTORY`), `--no-rollback` disattiva
+  l'automatico. Le migrazioni **non** vengono annullate: va dichiarato in
+  `ROLLBACK_CMDS`.
+
+  Nuovo: **`--update`**. Scarica lo script dal repository canonico Sebyone e lo
+  sostituisce solo dopo aver validato non-vuoto, shebang bash, `bash -n` e
+  versione dichiarata, con backup in `.bak`; una pagina HTML d'errore (repo
+  privato senza token) o un download troncato vengono rifiutati senza toccare lo
+  script in esecuzione.
+
+  Nuovo: **`HTTP_CHECK`** in entrambe le modalità — verifiche fatte dall'host con
+  `curl` e retry, che provano porta pubblicata / reverse proxy / TLS: l'unico
+  controllo che un `exec` nel container non può fare. E **`--dry-run`**, che
+  stampa i passi senza cambiare nulla.
+
+  Nuovo: **`--help`** completo — descrizione dello strumento, autore, versione,
+  licenza, sorgente, tutti i comandi e le opzioni con la loro spiegazione, i passi
+  del deploy per modalità, dove vive lo storico, le variabili d'ambiente ed
+  esempi. Scrive su stdout ed esce `0` (pipeable), mentre l'uso breve degli
+  errori resta su stderr. `--list` elenca i progetti configurati con la loro
+  modalità, escludendo i template `example.*`.
+
+  **Docker, incongruenze risolte:** `PROJECT_ROOT` è ora obbligatorio ed
+  esplicito — la 1.0.0 lo indovinava come "3 livelli sopra lo script", che con lo
+  strumento installato in `/opt/deployer/docker/` risolveva a `/`, rendendo
+  incompatibili le due modalità d'installazione documentate; un valore mancante o
+  relativo è un errore immediato. `ENV_FILE` può non essere richiesto
+  (`ENV_FILE_REQUIRED`); `PROJECT_ROOT` inesistente, compose mancante e `curl`
+  assente con `HTTP_CHECK` configurato danno errori azionabili; `git` è
+  verificato nel pre-flight; build/up/post-up/healthcheck falliti fanno rollback.
+
+  **Compatibilità:** i `.dep` esistenti funzionano senza modifiche (stack, toggle
+  `DO_*`, `POST_INSTALL`, `VERIFY`, `WRITABLE_DIRS`, `RUNTIME_DIRS` invariati) e
+  il rollback è attivo di default. I `.ddep` richiedono l'aggiunta di
+  `PROJECT_ROOT`. I comandi diventano `./deployer.sh <progetto>` per entrambe le
+  modalità.
+
+## Storico 1.x — bare (`deploy.sh`)
+
+- **1.10.0** — nuovo stack **`php-laravel`** per app Laravel su nginx + PHP-FPM:
+  come `php-nginx` (composer, permessi, nginx) ma con il layout scrivibile di
+  Laravel — `WRITABLE_DIRS="storage bootstrap/cache"` e `RUNTIME_DIRS` che copre
+  `storage/framework/{cache,sessions,views}`, `storage/logs` e `bootstrap/cache`
+  (git-ignored, quindi creati prima del post-install); `vendor/` volutamente
+  **non** scrivibile.
+- **1.9.0** — nuovo stack **`python-nginx`** per servizi Python (FastAPI/uvicorn,
+  Flask) con unit systemd dietro reverse proxy nginx: nessun composer, nessuna
+  cartella scrivibile nel repo per default. Documentata la trappola del
+  `git reset --hard` che **ripristina un DB tracciato sopra i dati vivi**, con la
+  mitigazione (stato fuori dall'albero + symlink, verificando che il link sia
+  davvero un link: `ln -sfn` su una directory esistente crea il link *dentro* ed
+  esce `0`).
+- **1.8.0** — nuovo stack **`node-spring-nginx`** (SvelteKit adapter-node +
+  Spring Boot + microservizi, PostgreSQL, reverse proxy nginx): nessun composer,
+  build e restart dei servizi in `POST_INSTALL`, logica di progetto incapsulata in
+  un comando Java single-file, connessione DB parametrizzata dai properties del
+  backend anziché hardcodata.
+- **1.7.1** — docs: vhost nginx + PHP-FPM per `php-nginx` (document root
+  `public/`, `location ~ \.php$`, deny dei dotfile), troubleshooting "servito come
+  sorgente" / `502 Bad Gateway`.
+- **1.7.0** — nuovo passo `VERIFY`: comandi eseguiti come `TARGET_USER` dopo i
+  permessi, così il self-test valida l'ambiente come vero utente web (spostato
+  fuori da `POST_INSTALL`, che gira come root). `composer install` con
+  `COMPOSER_ALLOW_SUPERUSER=1`.
+- **1.6.0** — permessi più stretti: `WRITABLE_DIRS` con dir `750` / file `640`
+  (solo owner+group), così DB/log/sessioni non sono leggibili da tutti (era
+  `755`/`644`).
+- **1.5.1** — docs: prerequisiti PHP + Composer (Debian) per `php-nginx`.
+- **1.5.0** — fix "unable to open database file" su installazione fresca: i
+  `RUNTIME_DIRS` git-ignored (`storage/` e sottocartelle) vengono creati prima del
+  post-install, così la migrazione può aprire il DB SQLite.
+- **1.4.0** — flag `--no-db` per aggiornamenti di solo codice: salta i
+  `POST_INSTALL` marcati `db:`. Parser argomenti che accetta opzioni in qualunque
+  posizione.
+- **1.3.0** — multi-stack: nuovo parametro `STACK` (`php-nginx`, `static-nginx`,
+  `none`) che guida passi e cartelle scrivibili di default. Tutte le cartelle dei
+  permessi spostate nella config (`WRITABLE_DIRS` / `WRITABLE_DIRS_EXTRA`, niente
+  hardcoded). Migrazioni sostituite dall'array generico `POST_INSTALL`.
+- **1.2.0** — passo nginx irrobustito: esecuzione sotto root/`sudo` con i giusti
+  privilegi, abort senza reload su config invalida, suggerimenti mirati per errori
+  di config e fallimenti del servizio (unit mascherata, servizio giù, assenza di
+  systemd → fallback `nginx -s reload`).
+- **1.1.0** — pre-flight permessi: da root verifica tutti i prerequisiti
+  privilegiati (utenti/gruppi, percorsi scrivibili, chiave SSH, binari richiesti) e
+  aborta prima di qualunque modifica; se non root avvisa quali passi richiedono
+  `sudo`.
+- **1.0.0** — prima release: config parametriche per-progetto `conf/*.dep`;
+  clone/update, composer, migrate, permessi, reload nginx, email opzionale.
+
+## Storico 1.x — docker (`ddeploy.sh`)
+
+- **1.0.0** — prima release: deploy Docker parametrico per-progetto via
+  `conf/*.ddep`, con la stessa architettura di `bare/deploy.sh`. Pre-flight
+  (docker/compose/daemon/env/rete), git pull opzionale, build, up, `POST_UP` via
+  `exec` (tag `db:` + `--no-db`), `HEALTHCHECK`, prune opzionale. Flag
+  `--no-build` e `--no-git`.

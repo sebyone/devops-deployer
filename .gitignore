@@ -2,11 +2,12 @@
 .state/
 
 # Project configs live in the projects' own repositories: this repository (the
-# canonical copy of the tool) tracks only the templates.
-conf/*.dep
-conf/*.ddep
-!conf/example.dep
-!conf/example.ddep
+# canonical copy of the tool) tracks only the templates. The .deps dir sits next
+# to the script, as it does once installed: linux/debian/.deps (hidden: ls -a).
+linux/debian/.deps/*.dep
+linux/debian/.deps/*.ddep
+!linux/debian/.deps/example.dep
+!linux/debian/.deps/example.ddep
 
 # Backup left behind by `deployer.sh --update`.
-deployer.sh.bak
+linux/debian/deployer.sh.bak
