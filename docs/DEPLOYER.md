@@ -3,7 +3,7 @@
 > **Sebyone S.r.l.** — <https://sebyone.it>
 > Parametric deploy tool per ambienti di test/stage/locale — bare-metal
 > (nginx/systemd) e Docker Compose
-> Version **2.1.0** · Author: Paolo Lo Giacco <p.logacco@sebyone.it>
+> Version **2.2.0** · Author: Paolo Lo Giacco <p.logiacco@sebyone.it>
 > © 2026 Sebyone S.r.l. — proprietary, all rights reserved.
 
 Un solo script pubblica quanti progetti vuoi, in due modalità, sugli ambienti di
@@ -18,44 +18,28 @@ e la sua **estensione seleziona la modalità**:
 
 > ## ⚠️ Ambito: test, stage, locale — non produzione
 >
-> Lo strumento pubblica **dalla repository di sviluppo**: `git fetch` + `reset
-> --hard` sul ramo configurato. Quello che arriva sull'ambiente è quindi *lo
-> stato del ramo in quel momento* — utilissimo per provare un branch su un
-> ambiente di prova, inadatto a un rilascio.
+> Pubblica con `git fetch` + `reset --hard` sul ramo configurato: arriva
+> sull'ambiente *lo stato del ramo in quel momento*, non un artefatto versionato.
+> **La produzione si installa dai pacchetti di rilascio**, un percorso diverso
+> che questo strumento non copre.
 >
-> **La produzione si installa dai pacchetti di rilascio.** Il flusso è diverso e
-> non è questo: una build produce un **artefatto versionato**, quell'artefatto
-> viene testato e approvato, e gli **stessi byte** vengono installati su ogni
-> macchina di produzione. Le proprietà che ne derivano — sapere esattamente cosa
-> è in esecuzione, poterlo reinstallare identico, tornare a una versione
-> precedente che è un oggetto e non un commit — sono proprio quelle che un
-> `reset --hard` su un ramo mobile non può dare.
->
-> Conseguenze pratiche, se stai leggendo questa guida per un ambiente di prova:
-> il `--rollback` qui riporta indietro **un commit**, non una versione; il codice
-> viene sostituito in-place, quindi il deploy **non è atomico** (vedi
-> [Rollback](#rollback) e [Note operative](#note-operative)); e i comandi in
-> `POST_INSTALL` girano **come root** da un file di configurazione che è, a tutti
-> gli effetti, codice privilegiato.
+> Conseguenze pratiche su un ambiente di prova: `--rollback` riporta indietro
+> **un commit**, non una versione; il codice è sostituito in-place, quindi il
+> deploy **non è atomico** ([Rollback](#rollback), [Note
+> operative](#note-operative)); `POST_INSTALL` gira **come root** da un file di
+> configurazione che è codice privilegiato.
 
-Questa guida sta in due parti:
-
-- **[Parte I — Lo strumento](#parte-i--lo-strumento)**: comandi, passi del deploy,
-  rollback, tutti i parametri di configurazione, i profili `STACK` con i loro
-  prerequisiti. È il riferimento di `deployer.sh`.
-- **[Parte II — Rendere compatibile un progetto](#parte-ii--rendere-compatibile-un-progetto)**:
-  cosa deve fornire il *progetto* per essere pubblicabile — struttura, config, e i
-  tool `postdeploy` / `testenv` con il contratto che devono rispettare.
-
-Se stai installando lo strumento su un server, parti da
-**[INSTALL.md](../INSTALL.md)**. Lo storico delle versioni è in
+Due parti: **[Parte I](#parte-i--lo-strumento)**, il riferimento di
+`deployer.sh` (comandi, passi, rollback, parametri, `STACK`);
+**[Parte II](#parte-ii--rendere-compatibile-un-progetto)**, cosa deve fornire il
+*progetto* (struttura, tool `postdeploy` / `testenv` e il loro contratto).
+Installazione: **[INSTALL.md](../INSTALL.md)** · versioni:
 **[CHANGELOG.md](../CHANGELOG.md)**.
 
-> **Copia canonica.** Questo è il repository **devops-deployer**: la sorgente
-> dello strumento. Le modifiche si fanno qui; sui server si allineano con
-> `./deployer.sh --update`. Attenzione alla versione: una config che dichiara uno
-> `STACK` recente richiede uno `deployer.sh` almeno di quella versione,
-> altrimenti fallisce con «unknown STACK».
+> **Copia canonica.** Le modifiche si fanno qui; sui server si allineano con
+> `./deployer.sh --update`. Una config che dichiara uno `STACK` recente richiede
+> un `deployer.sh` almeno di quella versione, altrimenti fallisce con «unknown
+> STACK».
 
 ---
 
@@ -64,13 +48,14 @@ Se stai installando lo strumento su un server, parti da
 **Parte I — Lo strumento**
 
 1. [Uso](#uso)
-2. [Passi del deploy](#passi-del-deploy)
-3. [Rollback](#rollback)
-4. [`--update` — aggiornare lo strumento](#--update--aggiornare-lo-strumento)
-5. [File di configurazione](#file-di-configurazione)
-6. [`POST_INSTALL` / `POST_UP`, `VERIFY`, `HTTP_CHECK`, directory](#post_install--post_up--comandi-di-provisioning)
-7. [`STACK` — profili di deploy](#stack--profili-di-deploy-modalità-bare)
-8. [Note operative](#note-operative)
+2. [`--init` — primo checkout locale](#--init--primo-checkout-locale)
+3. [Passi del deploy](#passi-del-deploy)
+4. [Rollback](#rollback)
+5. [`--update` — aggiornare lo strumento](#--update--aggiornare-lo-strumento)
+6. [File di configurazione](#file-di-configurazione)
+7. [`POST_INSTALL` / `POST_UP`, `VERIFY`, `HTTP_CHECK`, directory](#post_install--post_up--comandi-di-provisioning)
+8. [`STACK` — profili di deploy](#stack--profili-di-deploy-modalità-bare)
+9. [Note operative](#note-operative)
 
 **Parte II — Rendere compatibile un progetto**
 
@@ -100,6 +85,9 @@ Se stai installando lo strumento su un server, parti da
 
 | Opzione | Modalità | Effetto |
 |---|---|---|
+| `--init` | entrambe | **primo checkout locale e nient'altro**: clona la repo e si ferma (vedi [sotto](#--init--primo-checkout-locale)) |
+| `--bare` | entrambe | forza `<progetto>.dep` (bare); serve solo se esistono entrambe le config |
+| `--docker` | entrambe | forza `<progetto>.ddep` (docker); mutuamente esclusiva con `--bare` |
 | `--no-db` | entrambe | **aggiornamento di solo codice**: salta i comandi marcati `db:` in `POST_INSTALL`/`POST_UP` (migrazioni, seed), lasciando il database intatto |
 | `--no-git` | entrambe | pubblica il codice già su disco, senza fetch |
 | `--rollback` | entrambe | ripubblica il commit del **deploy precedente** (vedi `--history`) |
@@ -107,7 +95,8 @@ Se stai installando lo strumento su un server, parti da
 | `--history` | entrambe | mostra i deploy registrati e il target di `--rollback` |
 | `--dry-run` | entrambe | stampa i passi senza cambiare nulla |
 | `--no-build` | docker | riavvia i container senza ricostruire l'immagine |
-| `--update` | — | aggiorna lo script stesso (vedi sotto) |
+| `--update` | — | aggiorna lo script stesso, poi verifica le config (vedi sotto) |
+| `--check` | — | verifica le config contro la versione installata, senza aggiornare |
 | `--list` | — | elenca i progetti configurati con la loro modalità (esclude i template `example.*`) |
 | `-h`, `--help` | — | riferimento completo: descrizione, autore, versione, licenza, tutti i comandi, passi del deploy, variabili d'ambiente ed esempi |
 | `-v`, `--version` | — | stampa la versione |
@@ -123,6 +112,45 @@ cartella delle config si cambia con `DEPLOYER_CONF_DIR`, quella dello stato con
 Esegui con `sudo` sul server in modalità bare (fa `chown` a `www-data` e ricarica
 nginx). Il pre-flight dei permessi fa fallire subito una run `sudo`
 mal configurata, invece di applicare modifiche a metà.
+
+---
+
+## `--init` — primo checkout locale
+
+```bash
+./deployer.sh <progetto> --init
+```
+
+Clona la repository in `TARGET_PATH` (bare) o `PROJECT_ROOT` (docker) **e si
+ferma lì**: niente composer, niente `POST_INSTALL`, niente migrazioni, niente
+reload di nginx.
+
+Separa «portare giù il codice» da «eseguirlo». Un deploy clona anche lui quando
+l'albero manca, ma poi tira dritto fino in fondo — e al primo giro spesso il
+vhost nginx, la unit systemd o l'`.env` non ci sono ancora.
+
+**All'uscita elenca cosa resta da configurare** — la config del progetto
+(segnalando quali array sono ancora vuoti), il vhost e le unit in bare, l'`.env`
+e il compose in docker — e i comandi da **rilanciare** nell'ordine giusto.
+
+- **Idempotente**: se la cartella è già un checkout git lo segnala ed esce `0`,
+  ricordando di verificare la configurazione. Sicuro in un provisioning
+  rieseguibile.
+- **Non registrato nello storico**: non è stato pubblicato nulla, quindi
+  `--rollback` non lo considera un bersaglio.
+- **Errore esplicito** se la cartella esiste, non è vuota e non è un repository
+  git — invece di provare a clonarci dentro.
+- Rispetta `--dry-run`.
+
+Ordine tipico alla prima pubblicazione:
+
+```bash
+./deployer.sh progetto --init        # 1. codice su disco
+# 2. vhost nginx / unit systemd / .env
+./deployer.sh progetto --dry-run     # 3. valida config e pre-flight
+sudo ./deployer.sh progetto --no-db  # 4. primo deploy, DB intatto
+sudo ./deployer.sh progetto          # 5. deploy completo
+```
 
 ---
 
@@ -282,6 +310,46 @@ Solo allora fa un backup in `deployer.sh.bak` e sostituisce il file. Un download
 troncato o corrotto non arriva mai sullo script in esecuzione. Per tornare
 indietro: `mv deployer.sh.bak deployer.sh`.
 
+### Verifica di compatibilità delle config
+
+Aggiornato lo strumento, `--update` controlla **le config presenti in `.deps`**
+contro la versione appena installata: lo strumento va avanti, le config no, e
+scoprirlo al deploy successivo è tardi.
+
+Una config può dichiarare la versione minima che le serve:
+
+```bash
+MIN_DEPLOYER_VERSION="2.2.0"
+```
+
+È **facoltativa**: una config che non la dichiara è considerata compatibile,
+quindi niente smette di funzionare. Il confronto è numerico su
+`MAJOR.MINOR.PATCH` (`2.10.0` è più recente di `2.2.0`).
+
+La stessa verifica si lancia da sola, utile prima di aggiornare o in un cron:
+
+```bash
+./deployer.sh --check
+```
+
+```
+Checking configs in /opt/deployer/.deps against deployer 2.2.0
+  progetto.dep   —  ok (needs >= 2.1.0)
+  altro.ddep     —  NEEDS deployer >= 3.0.0 (installed 2.2.0)
+  terzo.dep      —  no MIN_DEPLOYER_VERSION (assumed compatible)
+```
+
+Gli esiti differiscono per proposito:
+
+- **`--check`** esce `1` se almeno una config è incompatibile — è il risultato
+  stesso del comando, così è usabile in uno script di provisioning.
+- **`--update`** esce **`0`** comunque: l'aggiornamento è riuscito, e far
+  sembrare fallito un update andato a buon fine sarebbe fuorviante. Le config
+  problematiche restano elencate come avviso.
+- **Un deploy** con una config che richiede una versione più recente **si ferma
+  subito** (exit `1`), prima di toccare qualsiasi cosa, invece di fallire a metà
+  provisioning.
+
 > **Repo privato.** Se il `raw` non è raggiungibile senza credenziali, l'update
 > viene rifiutato al punto 2 e lo strumento resta quello installato. In quel caso
 > aggiorna con la deploy key: `git -C /opt/deployer pull`, oppure scarica a mano
@@ -289,11 +357,9 @@ indietro: `mv deployer.sh.bak deployer.sh`.
 > `DEPLOYER_UPDATE_URL` con un URL che porta il token:
 > `sudo DEPLOYER_UPDATE_URL="<raw-url-con-token>" ./deployer.sh --update`.
 
-> **Percorso della sorgente.** Nel repository lo script sta in `linux/debian/` —
-> la piattaforma per cui è costruito e provato. **Sul server non si replica quel
-> percorso**: lo script si installa in `/opt/deployer`, e da lì risolve `.deps/`
-> e `.state/`. `--update` sa dove pescare la versione nuova a prescindere da dove è
-> installato.
+> **Percorso della sorgente.** Nel repository lo script sta in `linux/debian/`;
+> sul server si installa in `/opt/deployer`, da cui risolve `.deps/` e `.state/`.
+> `--update` sa dove pescare la versione nuova a prescindere da dove è installato.
 
 ---
 
@@ -307,8 +373,19 @@ Ogni progetto ha la sua config in `.deps/`, un file bash `source`d
 ./deployer.sh altroprogetto    # -> .deps/altroprogetto.ddep (docker)
 ```
 
-Se esistono sia `<nome>.dep` che `<nome>.ddep`, vince il `.dep` con un avviso;
-passa il percorso completo per scegliere l'altro.
+Se esistono **sia** `<nome>.dep` **sia** `<nome>.ddep` la modalità è ambigua e lo
+strumento **si ferma** (exit `1`): pubblicare nella modalità sbagliata è peggio
+che non pubblicare. Indica quale vuoi:
+
+```bash
+./deployer.sh progetto --bare     # -> .deps/progetto.dep   (nginx + PHP-FPM / systemd)
+./deployer.sh progetto --docker   # -> .deps/progetto.ddep  (Docker Compose)
+```
+
+Sono mutuamente esclusive, valgono per ogni comando (`--init`, `--rollback`,
+deploy) e, se passi il percorso della config, devono concordare con la sua
+estensione. In alternativa: percorso completo, o rinomina uno dei due file. Con
+una sola config la modalità resta implicita.
 
 `.deps/` è sempre **accanto allo script** (o dove punta `DEPLOYER_CONF_DIR`): sul
 server è `/opt/deployer/.deps`, nel repository è `linux/debian/.deps`. Il punto
@@ -1338,23 +1415,27 @@ sudo chmod 600 "/opt/deployer/.deps/$PROG.dep"      # è codice privilegiato
 # 3. Prova a vuoto: nessuna modifica, ma valida config e pre-flight
 sudo /opt/deployer/deployer.sh "$PROG" --dry-run
 
-# 4. Predisponi vhost nginx e unit systemd (una volta), poi:
+# 4. Primo checkout: porta giù il codice e basta, senza eseguire nulla
+sudo /opt/deployer/deployer.sh "$PROG" --init
+
+# 5. Predisponi vhost nginx e unit systemd (una volta) — ora i percorsi
+#    del progetto esistono davvero, poi:
 sudo nginx -t
 
-# 5. Primo deploy, senza toccare il DB: isola i problemi di codice/permessi
+# 6. Primo deploy, senza toccare il DB: isola i problemi di codice/permessi
 sudo /opt/deployer/deployer.sh "$PROG" --no-db
 
-# 6. Verifica la connessione al DB risolta dal tool, prima di migrare
+# 7. Verifica la connessione al DB risolta dal tool, prima di migrare
 cd "/opt/www/$PROG" && java tools/postdeploy/PostDeploy.java config
 
-# 7. Deploy completo
+# 8. Deploy completo
 sudo /opt/deployer/deployer.sh "$PROG"
 
-# 8. Storico: da qui in poi --rollback ha un bersaglio
+# 9. Storico: da qui in poi --rollback ha un bersaglio
 sudo /opt/deployer/deployer.sh "$PROG" --history
 ```
 
-Il passo 5 conviene sempre: separa «il codice non si costruisce / i permessi sono
+Il passo 6 conviene sempre: separa «il codice non si costruisce / i permessi sono
 sbagliati» da «la migrazione fallisce», che è la metà dei primi deploy.
 
 ---

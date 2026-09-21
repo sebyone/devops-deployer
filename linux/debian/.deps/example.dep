@@ -5,16 +5,24 @@
 # Copia questo file in .deps/<progetto>.dep e adattalo (la cartella .deps è
 # nascosta: usa "ls -a" per vederla).
 #
+#     ./deployer.sh <progetto> --init       primo checkout: clona e si ferma
 #     ./deployer.sh <progetto>              deploy completo
 #     ./deployer.sh <progetto> --no-db      solo codice/asset: salta i 'db:'
 #     ./deployer.sh <progetto> --rollback   torna al deploy precedente
 #     ./deployer.sh <progetto> --dry-run    mostra i passi, non cambia nulla
 #
 # Ogni riga è KEY=value (bash, niente spazi attorno a '='): il file è `source`d
-# da deployer.sh. L'estensione .dep seleziona la modalità bare. Obbligatori: solo
+# da deployer.sh. L'estensione .dep seleziona la modalità bare; se per lo stesso
+# progetto esiste anche un .ddep, scegli con: ./deployer.sh <progetto> --bare. Obbligatori: solo
 # REPO_SSH_URL e TARGET_PATH; ogni passo si spegne con il suo DO_*="no". Cosa NON
 # impostato eredita i default dello STACK.
 # =============================================================================
+
+# --- Versione minima dello strumento (facoltativo) ---------------------------
+# La versione più vecchia di deployer.sh con cui questa config funziona. Se
+# dichiarata, un deploy con uno strumento più vecchio si ferma subito invece di
+# fallire a metà; "./deployer.sh --check" verifica tutte le config in un colpo.
+# MIN_DEPLOYER_VERSION="2.2.0"
 
 # --- Stack -------------------------------------------------------------------
 # Profilo del progetto: fissa i passi di default e le cartelle scrivibili.

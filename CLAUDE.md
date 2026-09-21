@@ -59,7 +59,10 @@ validazione per modalità → stato/rollback → `git_checkout` → `deploy_bare
 Punti da conoscere prima di toccare qualcosa:
 
 - **L'estensione della config sceglie la modalità.** `.dep` → `MODE=bare`,
-  `.ddep` → `MODE=docker`. Un `.dep` può dichiarare `MODE` esplicitamente.
+  `.ddep` → `MODE=docker`. Un `.dep` può dichiarare `MODE` esplicitamente. Se
+  esistono entrambe le config per lo stesso nome la risoluzione **si ferma**:
+  serve `--bare`/`--docker` (`FORCE_MODE`). Non reintrodurre un default
+  implicito — pubblicare nella modalità sbagliata è peggio che non pubblicare.
 - **La config è bash `source`d**, non un formato dati. È **codice privilegiato**:
   `POST_INSTALL`/`POST_UP` vengono eseguiti con `eval` come root in modalità
   bare. Ogni nuovo parametro va dichiarato con il suo default nella sezione dei
@@ -84,6 +87,18 @@ Punti da conoscere prima di toccare qualcosa:
   `.state/<progetto>.history` (una riga per deploy riuscito), anche il rollback
   viene registrato. Le **migrazioni non vengono annullate**: è il progetto a
   dichiararle in `ROLLBACK_CMDS`.
+- **`ACTION` decide il ramo finale**: `deploy` (default), `rollback`, `init`,
+  `update`. `init` e `update` escono prima di `deploy_bare`/`deploy_docker`; un
+  comando nuovo che non è un deploy si aggiunge lì, non dentro i due rami. `init`
+  **non** chiama `state_record`: registrare qualcosa che non è stato pubblicato
+  darebbe a `--rollback` un bersaglio falso.
+- **Compatibilità config/strumento.** Una config può dichiarare
+  `MIN_DEPLOYER_VERSION`; `check_configs` la confronta con `ver_lt` (numerico su
+  `MAJOR.MINOR.PATCH`). Il campo si legge con `sed`, **mai** facendo `source`:
+  la verifica passa su tutte le config di `.deps`, e sourcearle eseguirebbe
+  codice root di progetti che non si stanno pubblicando. Se aggiungi una
+  funzionalità che rompe le config vecchie, alza `DEPLOYER_VERSION` e documenta
+  quale `MIN_DEPLOYER_VERSION` serve.
 - **`--update` si autosostituisce** e per questo valida prima di scrivere:
   non-vuoto, shebang bash, `bash -n`, versione dichiarata, backup `.bak`. Se
   cambi il formato di `--version`, controlla l'estrazione in

@@ -5,6 +5,7 @@
 # Copia questo file in .deps/<progetto>.ddep e adattalo (la cartella .deps è
 # nascosta: usa "ls -a" per vederla).
 #
+#     ./deployer.sh <progetto> --init        primo checkout: clona e si ferma
 #     ./deployer.sh <progetto>               deploy completo (build + up + post-up)
 #     ./deployer.sh <progetto> --no-build    riavvia senza ricostruire l'immagine
 #     ./deployer.sh <progetto> --no-db       salta i POST_UP marcati 'db:'
@@ -12,9 +13,17 @@
 #     ./deployer.sh <progetto> --rollback    torna al deploy precedente
 #
 # Ogni riga è KEY=value (bash, niente spazi attorno a '='). Il file è `source`d
-# da deployer.sh; l'estensione .ddep seleziona la modalità docker. Obbligatori:
+# da deployer.sh; l'estensione .ddep seleziona la modalità docker; se per lo
+# stesso progetto esiste anche un .dep, scegli con:
+# ./deployer.sh <progetto> --docker. Obbligatori:
 # PROJECT_ROOT, SERVICE e un COMPOSE_FILE esistente.
 # =============================================================================
+
+# --- Versione minima dello strumento (facoltativo) ---------------------------
+# La versione più vecchia di deployer.sh con cui questa config funziona. Se
+# dichiarata, un deploy con uno strumento più vecchio si ferma subito invece di
+# fallire a metà; "./deployer.sh --check" verifica tutte le config in un colpo.
+# MIN_DEPLOYER_VERSION="2.2.0"
 
 # --- Project root (OBBLIGATORIO) ---------------------------------------------
 # Percorso ASSOLUTO del checkout del progetto sul server: da qui si risolvono

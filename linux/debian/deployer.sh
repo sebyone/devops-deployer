@@ -7,8 +7,8 @@ set -euo pipefail
 #  — bare-metal (nginx/systemd) and Docker Compose
 # -----------------------------------------------------------------------------
 #  File     : deployer.sh
-#  Version  : 2.1.0
-#  Author   : Paolo Lo Giacco <p.logacco@sebyone.it>
+#  Version  : 2.2.0
+#  Author   : Paolo Lo Giacco <p.logiacco@sebyone.it>
 #  License  : proprietary — © 2026 Sebyone S.r.l. All rights reserved.
 # -----------------------------------------------------------------------------
 #  SCOPE — NOT FOR PRODUCTION.
@@ -43,7 +43,7 @@ set -euo pipefail
 #  it is hidden from a plain `ls` — use `ls -a`.)
 # =============================================================================
 
-DEPLOYER_VERSION="2.1.0"
+DEPLOYER_VERSION="2.2.0"
 
 # Canonical source of the tool: --update fetches this file and replaces itself.
 # The path carries the target platform (linux/debian): the tool is built and
@@ -76,9 +76,10 @@ cmd_strip() { local c="$1"; c="${c#"${c%%[![:space:]]*}"}"; echo "${c#db:}" | se
 usage() {
   cat >&2 <<EOF
 Usage: $0 <project> [options]
-       $0 --update | --list | --help | --version
+       $0 --update | --check | --list | --help | --version
   loads config from: $CONF_DIR/<project>.dep (bare) or .ddep (docker)
-  options: --no-db --no-git --no-build --rollback --no-rollback --history --dry-run
+  options: --init --bare --docker --no-db --no-git --no-build --rollback --no-rollback
+           --history --dry-run
            (run '$0 --help' for the full description)
 EOF
   list_projects
@@ -101,16 +102,18 @@ deployer.sh v$DEPLOYER_VERSION — Sebyone S.r.l.
   from release packages: build a versioned artifact, test and approve that
   artifact, install the same bytes on every production host.
 
-  Author   : Paolo Lo Giacco <p.logacco@sebyone.it>
+  Author   : Paolo Lo Giacco <p.logiacco@sebyone.it>
   Company  : Sebyone S.r.l. — https://sebyone.it
   License  : proprietary — © 2026 Sebyone S.r.l. All rights reserved.
   Source   : https://github.com/sebyone/devops-deployer
 
 USAGE
   $0 <project> [options]        deploy a project
+  $0 <project> --init           first local checkout: clone the repo, stop there
   $0 <project> --rollback       go back to the previous successful deploy
   $0 <project> --history        show the recorded deploy history
-  $0 --update                   update this script from the Sebyone repository
+  $0 --update                   update this script, then check the configs
+  $0 --check                    check the configs against this version
   $0 --list                     list the projects that have a config in .deps
   $0 --help                     this help
   $0 --version                  print the version
@@ -121,6 +124,21 @@ USAGE
 
 OPTIONS
   Both modes
+    --init          first local checkout and NOTHING else: clone the repository
+                    into TARGET_PATH (bare) / PROJECT_ROOT (docker) and stop, so
+                    the code can be inspected and the vhost, systemd unit or
+                    .env put in place before anything runs against it. A deploy
+                    clones too, but then goes on to composer, POST_INSTALL,
+                    migrations and the nginx reload. On exit it prints what still
+                    has to be configured and the commands to re-run. Idempotent:
+                    an existing checkout is reported and exits 0. Not recorded in
+                    the history — nothing has been published yet.
+    --bare          use <project>.dep  and deploy in bare mode
+    --docker        use <project>.ddep and deploy in docker mode
+                    Only needed when BOTH files exist for the same project name:
+                    the mode is then ambiguous and the run stops until one is
+                    picked. Mutually exclusive, and they must agree with the
+                    extension when a config path is passed directly.
     --no-db         code-only update: skip the DB-touching commands — the
                     'db:'-tagged entries of POST_INSTALL / POST_UP (migrations,
                     seed). The database is left untouched.
@@ -148,12 +166,20 @@ DEPLOY STEPS
   undone — declare that in ROLLBACK_CMDS if the project needs it.
 
 CONFIGURATION
+  A config may declare the oldest tool it works with:
+    MIN_DEPLOYER_VERSION="2.2.0"
+  It is optional — a config without it is assumed compatible. A deploy refuses to
+  run a config that asks for a newer version, --check reports on every config,
+  and --update runs that same check against the version it just installed.
+
   One file per project, next to the tool:
     $CONF_DIR/<project>.dep     bare
     $CONF_DIR/<project>.ddep    docker
   Note the leading dot: .deps is hidden from a plain 'ls' — use 'ls -a'. Start
   from the example.dep / example.ddep templates shipped there. Configs are bash
   files, sourced and run as root: keep them mode 600, owned by root.
+  If both <project>.dep and <project>.ddep exist, the mode is ambiguous and the
+  run stops: pick one with --bare or --docker.
 
 ROLLBACK & HISTORY
   One line per successful deploy in:
@@ -170,6 +196,7 @@ ENVIRONMENT
                        token when the private repo is not reachable otherwise
 
 EXAMPLES
+  sudo $0 shareforces --init          # first checkout only: clone, then stop
   sudo $0 shareforces                 # full deploy (with migrations)
   sudo $0 shareforces --no-db         # code/assets only: does not touch the DB
   sudo $0 shareforces --dry-run       # show what it would do
@@ -222,6 +249,80 @@ list_projects() { list_projects_stdout >&2; }
 # own version), keep a .bak, then replace this file. Everything happens on a
 # temp copy first: a truncated or HTML error-page download never lands on the
 # script that is running.
+# ── Config compatibility ──────────────────────────────────────────────────────
+# A config may declare the oldest deployer it works with:
+#
+#     MIN_DEPLOYER_VERSION="2.2.0"
+#
+# It is optional: a config without it is assumed compatible, so nothing that
+# worked before starts failing. The check is what makes --update safe to run on
+# a host serving several projects — the tool moves forward, the configs may not.
+
+# ver_lt A B -> true when A < B, comparing MAJOR.MINOR.PATCH numerically.
+# Non-numeric or missing components count as 0, so "2.2" == "2.2.0".
+ver_lt() {
+  local a="$1" b="$2" i av bv
+  local -a ap bp
+  IFS=. read -r -a ap <<<"$a"
+  IFS=. read -r -a bp <<<"$b"
+  for i in 0 1 2; do
+    av="${ap[i]:-0}"; bv="${bp[i]:-0}"
+    [[ "$av" =~ ^[0-9]+$ ]] || av=0
+    [[ "$bv" =~ ^[0-9]+$ ]] || bv=0
+    ((10#$av < 10#$bv)) && return 0
+    ((10#$av > 10#$bv)) && return 1
+  done
+  return 1   # equal
+}
+
+# Read one KEY="value" from a config WITHOUT sourcing it: this runs over every
+# config in .deps, and sourcing them all would execute arbitrary root code (and
+# clobber the variables of a run in progress).
+conf_declared_min() {   # $1 = config file
+  sed -n 's/^[[:space:]]*MIN_DEPLOYER_VERSION[[:space:]]*=[[:space:]]*"\{0,1\}\([0-9][0-9.]*\)"\{0,1\}.*/\1/p' "$1" | head -n1
+}
+
+# Check every config in CONF_DIR against $1 (default: the running version).
+# Returns 0 when all are compatible, 1 when at least one asks for a newer
+# deployer. Callers decide what to do with that — --update only reports.
+check_configs() {   # $1 = version to check against
+  local against="${1:-$DEPLOYER_VERSION}"
+  local f name min total=0 bad=0 unversioned=0
+
+  log "Checking configs in $CONF_DIR against deployer $against"
+  for f in "$CONF_DIR"/*.dep "$CONF_DIR"/*.ddep; do
+    [[ -e "$f" ]] || continue
+    name="$(basename "$f")"; name="${name%.ddep}"; name="${name%.dep}"
+    [[ "$name" == "example" ]] && continue
+    total=$((total + 1))
+    min="$(conf_declared_min "$f")"
+    if [[ -z "$min" ]]; then
+      unversioned=$((unversioned + 1))
+      log "  $(basename "$f")  —  no MIN_DEPLOYER_VERSION (assumed compatible)"
+    elif ver_lt "$against" "$min"; then
+      bad=$((bad + 1))
+      err "  $(basename "$f")  —  NEEDS deployer >= $min (installed $against)"
+    else
+      log "  $(basename "$f")  —  ok (needs >= $min)"
+    fi
+  done
+
+  if [[ "$total" -eq 0 ]]; then
+    log "  no project config found — nothing to check"
+    return 0
+  fi
+  if [[ "$bad" -gt 0 ]]; then
+    err "$bad of $total config(s) require a newer deployer than $against."
+    err "  Fix: update the tool ('$0 --update'), or align the config to what this"
+    err "  version supports and lower its MIN_DEPLOYER_VERSION."
+    return 1
+  fi
+  log "All $total config(s) are compatible with deployer $against."
+  [[ "$unversioned" -gt 0 ]] \
+    && log "  ($unversioned without MIN_DEPLOYER_VERSION: declare it to make the requirement explicit)"
+  return 0
+}
+
 self_update() {
   local tmp new_version
   command -v bash >/dev/null 2>&1 || die "bash not found"
@@ -252,6 +353,8 @@ self_update() {
 
   if [[ "$new_version" == "$DEPLOYER_VERSION" ]]; then
     log "Already at the latest version ($DEPLOYER_VERSION) — nothing to do."
+    echo
+    check_configs "$DEPLOYER_VERSION" || true
     return 0
   fi
 
@@ -262,6 +365,16 @@ self_update() {
   chmod +x "$SCRIPT_PATH"
   log "Updated: $DEPLOYER_VERSION -> $new_version"
   log "Revert with: mv '$SCRIPT_PATH.bak' '$SCRIPT_PATH'"
+
+  # Now that the tool has moved, say whether the configs on this host still fit.
+  # Checked against the version just installed, not the one running this code.
+  # A failure here is reported, never fatal: the update itself succeeded, and
+  # exiting non-zero would make a good update look broken.
+  echo
+  if ! check_configs "$new_version"; then
+    err "The tool was updated correctly — the configs above are what needs attention."
+  fi
+  return 0
 }
 
 PROJECT=""
@@ -273,17 +386,24 @@ ROLLBACK_ON_FAIL=""   # --no-rollback disables the automatic one
 SHOW_HISTORY="no"
 DRY_RUN="no"
 ACTION="deploy"
+FORCE_MODE=""         # --bare / --docker: pick the extension when both exist
 
 for arg in "$@"; do
   case "$arg" in
     -v|--version) echo "deployer.sh v$DEPLOYER_VERSION — Sebyone S.r.l."; exit 0 ;;
     -h|--help)    show_help; exit 0 ;;
     --update)     ACTION="update" ;;
+    --check)      ACTION="check" ;;
     --list)       list_projects_stdout; exit 0 ;;
     --no-db)      SKIP_DB="yes" ;;
     --no-git)     SKIP_GIT="yes" ;;
     --no-build)   SKIP_BUILD="yes" ;;
     --rollback)   ACTION="rollback" ;;
+    --init)       ACTION="init" ;;
+    --bare)       [[ "$FORCE_MODE" == "docker" ]] && die "--bare and --docker are mutually exclusive"
+                  FORCE_MODE="bare" ;;
+    --docker)     [[ "$FORCE_MODE" == "bare" ]] && die "--bare and --docker are mutually exclusive"
+                  FORCE_MODE="docker" ;;
     --no-rollback) ROLLBACK_ON_FAIL="no" ;;
     --history)    SHOW_HISTORY="yes" ;;
     --dry-run)    DRY_RUN="yes" ;;
@@ -300,28 +420,68 @@ if [[ "$ACTION" == "update" ]]; then
   exit 0
 fi
 
+# --check needs no project: it looks at every config in CONF_DIR. Unlike the
+# check run after --update, here a failure IS the result, so it sets the exit
+# code — that is what makes it usable in a provisioning script or a cron.
+if [[ "$ACTION" == "check" ]]; then
+  check_configs "$DEPLOYER_VERSION"
+  exit $?
+fi
+
 if [[ -z "$PROJECT" ]]; then
   usage
   exit 2
 fi
 
 # ── Config lookup: the extension picks the mode ───────────────────────────────
-# Accept a bare project name (.deps/<name>.dep or .ddep — .dep wins if both
-# exist) or a direct path to a config file.
+# Accept a bare project name (.deps/<name>.dep or .ddep) or a direct path to a
+# config file. When both extensions exist for the same name the mode is
+# genuinely ambiguous, so --bare / --docker picks one: guessing would deploy a
+# project the wrong way round, which is worse than not deploying at all.
 CONF_FILE=""
 MODE=""
 if [[ "$PROJECT" == *.dep || "$PROJECT" == *.ddep ]] && [[ -f "$PROJECT" ]]; then
+  # An explicit path already says which one: --bare/--docker may only agree.
   CONF_FILE="$PROJECT"
+  case "$CONF_FILE" in
+    *.ddep) [[ "$FORCE_MODE" == "bare"   ]] && die "--bare contradicts the config passed: $CONF_FILE is a .ddep (docker)" ;;
+    *)      [[ "$FORCE_MODE" == "docker" ]] && die "--docker contradicts the config passed: $CONF_FILE is a .dep (bare)" ;;
+  esac
   PROJECT="$(basename "$PROJECT")"; PROJECT="${PROJECT%.ddep}"; PROJECT="${PROJECT%.dep}"
 else
   PROJECT="${PROJECT%.dep}"; PROJECT="${PROJECT%.ddep}"
-  if [[ -f "$CONF_DIR/$PROJECT.dep" ]]; then
-    CONF_FILE="$CONF_DIR/$PROJECT.dep"
-    if [[ -f "$CONF_DIR/$PROJECT.ddep" ]]; then
-      err "both $PROJECT.dep and $PROJECT.ddep exist in $CONF_DIR — using the .dep (bare)."
-      err "  Fix: pass the full path to pick the other one, or rename one of them."
+  has_dep="no";  [[ -f "$CONF_DIR/$PROJECT.dep"  ]] && has_dep="yes"  || true
+  has_ddep="no"; [[ -f "$CONF_DIR/$PROJECT.ddep" ]] && has_ddep="yes" || true
+
+  if [[ -n "$FORCE_MODE" ]]; then
+    # Forced: use that extension, and say so plainly if it is not there.
+    if [[ "$FORCE_MODE" == "bare" ]]; then
+      if [[ "$has_dep" == "no" ]]; then
+        [[ "$has_ddep" == "yes" ]] \
+          && die "--bare requested, but only $PROJECT.ddep exists in $CONF_DIR.
+  Fix: use --docker, or create $PROJECT.dep."
+        die "--bare requested, but $CONF_DIR/$PROJECT.dep does not exist."
+      fi
+      CONF_FILE="$CONF_DIR/$PROJECT.dep"
+    else
+      if [[ "$has_ddep" == "no" ]]; then
+        [[ "$has_dep" == "yes" ]] \
+          && die "--docker requested, but only $PROJECT.dep exists in $CONF_DIR.
+  Fix: use --bare, or create $PROJECT.ddep."
+        die "--docker requested, but $CONF_DIR/$PROJECT.ddep does not exist."
+      fi
+      CONF_FILE="$CONF_DIR/$PROJECT.ddep"
     fi
-  elif [[ -f "$CONF_DIR/$PROJECT.ddep" ]]; then
+  elif [[ "$has_dep" == "yes" && "$has_ddep" == "yes" ]]; then
+    err "both $PROJECT.dep and $PROJECT.ddep exist in $CONF_DIR — the mode is ambiguous."
+    err "  Fix: say which one to use:"
+    err "    $0 $PROJECT --bare     # $PROJECT.dep   (nginx + PHP-FPM / systemd)"
+    err "    $0 $PROJECT --docker   # $PROJECT.ddep  (Docker Compose)"
+    err "  Or pass the config path directly, or rename one of the two files."
+    exit 1
+  elif [[ "$has_dep" == "yes" ]]; then
+    CONF_FILE="$CONF_DIR/$PROJECT.dep"
+  elif [[ "$has_ddep" == "yes" ]]; then
     CONF_FILE="$CONF_DIR/$PROJECT.ddep"
   fi
 fi
@@ -341,6 +501,7 @@ esac
 # A config that sets them explicitly always wins.
 
 # --- common ---
+MIN_DEPLOYER_VERSION=""   # oldest deployer this config works with (optional)
 BRANCH="main"
 REPO_SSH_URL=""
 REPO_SSH_KEY=""
@@ -430,6 +591,14 @@ HTTP_CHECK_DELAY="3"                # seconds between attempts
 # shellcheck source=/dev/null
 log "Loading config: $CONF_FILE"
 source "$CONF_FILE"
+
+# Refuse to run a config that asks for a newer tool: it would fail later, in
+# the middle of a deploy, instead of here where nothing has been touched yet.
+if [[ -n "$MIN_DEPLOYER_VERSION" ]] && ver_lt "$DEPLOYER_VERSION" "$MIN_DEPLOYER_VERSION"; then
+  die "$CONF_FILE requires deployer >= $MIN_DEPLOYER_VERSION, but this is $DEPLOYER_VERSION.
+  Fix: update the tool with '$0 --update', or lower MIN_DEPLOYER_VERSION if the
+  config does not actually use anything newer."
+fi
 
 # CLI flags win over the config's own toggles.
 [[ "$SKIP_BUILD" == "yes" ]] && DO_BUILD="no"
@@ -552,11 +721,14 @@ apply_stack_defaults() {
 # ── Validate required config, per mode ────────────────────────────────────────
 if [[ "$MODE" == "bare" ]]; then
   apply_stack_defaults
-  : "${REPO_SSH_URL:?REPO_SSH_URL must be set in $CONF_FILE}"
-  : "${TARGET_PATH:?TARGET_PATH must be set in $CONF_FILE}"
+  [[ -n "$REPO_SSH_URL" ]] || die "REPO_SSH_URL must be set in $CONF_FILE
+  Fix: set it to the repository to publish, e.g. git@github.com:org/repo.git"
+  [[ -n "$TARGET_PATH" ]] || die "TARGET_PATH must be set in $CONF_FILE
+  Fix: set it to the absolute path the project is deployed to, e.g. /opt/www/progetto"
   REPO_DIR="$TARGET_PATH"
 else
-  : "${SERVICE:?SERVICE must be set in $CONF_FILE}"
+  [[ -n "$SERVICE" ]] || die "SERVICE must be set in $CONF_FILE
+  Fix: set it to the compose service POST_UP/HEALTHCHECK run in, e.g. app"
   # PROJECT_ROOT is mandatory: guessing it is what made v1 fragile.
   [[ -n "$PROJECT_ROOT" ]] || die "PROJECT_ROOT must be set in $CONF_FILE (absolute path to the project checkout — it is where COMPOSE_FILE, ENV_FILE and the git checkout are resolved from)"
   [[ "$PROJECT_ROOT" == /* ]] || die "PROJECT_ROOT must be an absolute path (got '$PROJECT_ROOT') in $CONF_FILE"
@@ -662,6 +834,90 @@ git_checkout() {   # $1 = ref to check out ("" = origin/$BRANCH)
   else
     die "$REPO_DIR is not a git repository and REPO_SSH_URL is not set in $CONF_FILE"
   fi
+  return 0
+}
+
+# ── --init: first local checkout, and nothing else ────────────────────────────
+# A deploy clones too when the tree is missing, but then goes straight on to
+# composer, POST_INSTALL, migrations and the nginx reload. --init stops after the
+# clone, so the code can be inspected — and vhost/unit/.env put in place — before
+# anything is executed against it. Idempotent: an existing checkout is reported
+# and exits 0, so it is safe in a provisioning script that runs more than once.
+init_repo() {
+  log "=== INIT of '$PROJECT' ($MODE) ==="
+
+  if [[ -d "$REPO_DIR/.git" ]]; then
+    local head branch
+    head="$(git -C "$REPO_DIR" rev-parse --short HEAD 2>/dev/null || echo '?')"
+    branch="$(git -C "$REPO_DIR" rev-parse --abbrev-ref HEAD 2>/dev/null || echo '?')"
+    log "Already initialised: $REPO_DIR is a git repository (branch $branch, $head)"
+    log "  Nothing cloned. Make sure the environment is configured (project config,"
+    log "  vhost / systemd unit or .env), then deploy with:"
+    log "    $0 $PROJECT --dry-run     # validate config and pre-flight"
+    log "    $0 $PROJECT               # deploy"
+    return 0
+  fi
+
+  # A non-empty directory that is not a checkout is not something to clone into:
+  # git would refuse anyway, but the error is clearer here.
+  if [[ -d "$REPO_DIR" ]] && [[ -n "$(ls -A "$REPO_DIR" 2>/dev/null)" ]]; then
+    die "$REPO_DIR exists and is not empty, but is not a git repository.
+  Fix: move or remove it, or point TARGET_PATH/PROJECT_ROOT elsewhere in $CONF_FILE."
+  fi
+
+  [[ -n "$REPO_SSH_URL" ]] \
+    || die "REPO_SSH_URL is not set in $CONF_FILE — nothing to clone.
+  Fix: set REPO_SSH_URL to the repository to check out (e.g. git@github.com:org/repo.git)."
+
+  log "Cloning $REPO_SSH_URL (branch $BRANCH)"
+  log "  into $REPO_DIR"
+  git_checkout ""
+
+  if [[ "$DRY_RUN" == "yes" ]]; then
+    log "(dry-run) nothing was cloned"
+    return 0
+  fi
+
+  local head
+  head="$(current_commit)"
+  log "Checked out $head"
+  log "=== Init of '$PROJECT' completed — the code is on disk, NOTHING was deployed ==="
+  # Deliberately NOT recorded in the history: nothing has been published, so
+  # --rollback must not treat this as a deploy to go back to.
+  echo
+  log "ACTION REQUIRED — the environment is not configured yet."
+  log "Set up the configuration below, then RE-RUN this tool to deploy:"
+  echo
+  if [[ "$MODE" == "bare" ]]; then
+    log "  1. Review the project config:  $CONF_FILE"
+    # Say what is actually missing, rather than asserting it blindly: a config
+    # that already declares its steps must not be reported as incomplete.
+    # `|| true`: under `set -e` a false [[ ]] as the last statement of a branch
+    # would abort the run right after a perfectly good clone.
+    [[ ${#POST_INSTALL[@]} -eq 0 ]] && log "       POST_INSTALL is empty: no build/migration step will run" || true
+    [[ ${#VERIFY[@]}       -eq 0 ]] && log "       VERIFY is empty: nothing will check the app as $TARGET_USER" || true
+    [[ ${#HTTP_CHECK[@]}   -eq 0 ]] && log "       HTTP_CHECK is empty: the deploy will not prove the site answers" || true
+    log "  2. Install the nginx vhost (document root, PHP-FPM socket) and any"
+    log "     systemd unit the project needs — the deploy reloads them, it does"
+    log "     not write them."
+    [[ -n "$NGINX_VHOST" ]] && log "     Expected vhost: $NGINX_VHOST" || true
+    log "  3. Create whatever the app reads at runtime but git does not carry"
+    log "     (.env, secrets, state directories outside the tree)."
+  else
+    log "  1. Review the project config:  $CONF_FILE"
+    [[ ${#POST_UP[@]}     -eq 0 ]] && log "       POST_UP is empty: no migration/cache step will run in the container" || true
+    [[ ${#HEALTHCHECK[@]} -eq 0 ]] && log "       HEALTHCHECK is empty: nothing will check the app inside the container" || true
+    [[ ${#HTTP_CHECK[@]}  -eq 0 ]] && log "       HTTP_CHECK is empty: the deploy will not prove the service answers" || true
+    log "  2. Create the env file the compose stack needs: $ENV_FILE_ABS"
+    [[ "$ENV_FILE_REQUIRED" != "yes" ]] && log "       (ENV_FILE_REQUIRED=\"no\": skip it if the compose does not need one)" || true
+    log "  3. Check that $COMPOSE_FILE_ABS is the compose file you expect"
+    [[ -n "$DOCKER_NETWORK" ]] && log "  3b. External network '$DOCKER_NETWORK' will be created if missing" || true
+  fi
+  echo
+  log "Then re-run, in this order:"
+  log "  $0 $PROJECT --dry-run     # validate config and pre-flight, change nothing"
+  log "  $0 $PROJECT --no-db       # first deploy, leaving the database untouched"
+  log "  $0 $PROJECT               # full deploy"
   return 0
 }
 
@@ -1418,6 +1674,12 @@ fi
 
 DEPLOYED_COMMIT=""
 ROLLBACK_REF=""
+
+if [[ "$ACTION" == "init" ]]; then
+  [[ "$DRY_RUN" == "yes" ]] && log "DRY RUN — no change will be made"
+  init_repo
+  exit 0
+fi
 
 if [[ "$ACTION" == "rollback" ]]; then
   ROLLBACK_REF="$(state_prev_commit || true)"

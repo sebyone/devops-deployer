@@ -15,8 +15,101 @@ sotto [Storico 1.x](#storico-1x--bare-deploysh).
 
 ## Versioni
 
-- **2.1.0** — rename della cartella delle configurazioni, riorganizzazione del
-  repository e della documentazione, ambito dichiarato.
+- **2.2.0** — verifica di compatibilità delle configurazioni, nuovo `--check`,
+  correzione dell'indirizzo dell'autore.
+
+  **Nuovo: le config possono dichiarare la versione minima dello strumento.**
+
+  ```bash
+  MIN_DEPLOYER_VERSION="2.2.0"
+  ```
+
+  È **facoltativo**: una config che non lo dichiara è considerata compatibile,
+  quindi nessuna configurazione esistente smette di funzionare. Il confronto è
+  numerico su `MAJOR.MINOR.PATCH`, quindi `2.10.0` risulta più recente di
+  `2.2.0`.
+
+  Il campo viene letto **senza fare `source`** della config: la verifica passa su
+  tutti i file di `.deps`, e sourcearli significherebbe eseguire codice root
+  arbitrario di progetti che non si stanno pubblicando.
+
+  Tre punti in cui il controllo interviene, con esiti diversi per proposito:
+
+  - **`--update`** esegue la verifica in coda, contro la versione **appena
+    installata**: lo strumento va avanti, le config no, e accorgersene al deploy
+    successivo è tardi. Esce comunque `0` — l'aggiornamento è riuscito, e far
+    sembrare fallito un update andato a buon fine sarebbe fuorviante.
+  - **`--check`** (nuovo) esegue la stessa verifica da sola, senza aggiornare, ed
+    esce `1` se almeno una config è incompatibile: lì l'esito *è* il risultato
+    del comando, quindi è usabile in un provisioning o in un cron.
+  - **Un deploy** con una config che richiede una versione più recente **si ferma
+    subito** (exit `1`), prima di toccare qualsiasi cosa, invece di fallire a
+    metà provisioning.
+
+  **Correzione:** l'indirizzo dell'autore era `p.logacco@sebyone.it`, ora
+  `p.logiacco@sebyone.it` — nell'intestazione dello script, in `--help`, nel
+  README e nella guida.
+
+- **2.1.1** — documentazione più sintetica e orientata ai comandi. Nessuna
+  modifica al comportamento dello strumento.
+
+  Il README passa da 346 a ~180 righe: resta la panoramica, l'ambito, i blocchi
+  di comandi per installare / configurare / pubblicare e le tabelle di comandi e
+  opzioni. Sparisce quello che era duplicato altrove — installazione dettagliata
+  ([INSTALL.md](INSTALL.md)), novità di versione e migrazione dalla 1.x (questo
+  file). `INSTALL.md` diventa una sequenza numerata di blocchi shell copiabili,
+  con il testo ridotto all'indispensabile. Nella guida sono state asciugate
+  l'introduzione e le sezioni `--init`, `--update` e modalità ambigua, senza
+  togliere materiale di riferimento.
+
+- **2.1.0** — nuovi `--init` e `--bare`/`--docker`, rename della cartella delle
+  configurazioni, riorganizzazione del repository e della documentazione, ambito
+  dichiarato.
+
+  **Nuovo: `--bare` / `--docker`, per scegliere la modalità.** Quando esistono
+  sia `<progetto>.dep` sia `<progetto>.ddep` la modalità è ambigua, e prima
+  vinceva il `.dep` con un semplice avviso su stderr: un deploy poteva quindi
+  partire in bare su un progetto che andava pubblicato in docker, e l'unico modo
+  per scegliere l'altro era passare il percorso completo della config.
+
+  Ora quel caso **si ferma** (exit `1`) indicando le due flag, e `--bare` /
+  `--docker` selezionano esplicitamente l'estensione. Sono mutuamente esclusive,
+  valgono per ogni comando (`--init`, `--rollback`, deploy) e, se si passa
+  direttamente il percorso della config, devono concordare con la sua estensione.
+  Chiedere una modalità la cui config non esiste dà un errore che dice quale
+  delle due c'è.
+
+  > **Modifica di comportamento** per i progetti che hanno **entrambe** le
+  > config: un comando che prima partiva in bare ora si ferma finché non si
+  > aggiunge `--bare` (o `--docker`). I progetti con una sola config non sono
+  > toccati: la modalità resta implicita.
+
+  **Nuovo: `--init`, il primo checkout locale.** Clona la repository in
+  `TARGET_PATH` (bare) o `PROJECT_ROOT` (docker) **e si ferma lì**: niente
+  composer, niente `POST_INSTALL`, niente migrazioni, niente reload di nginx. Un
+  deploy clona anche lui quando l'albero manca, ma poi tira dritto fino in fondo,
+  e al primo giro spesso non è quello che serve — il vhost, la unit systemd o
+  l'`.env` non ci sono ancora. Con `--init` il codice è su disco e ispezionabile,
+  e quei file si mettono a posto prima che qualcosa giri.
+
+  **All'uscita dice cosa manca**: avvisa che l'ambiente non è ancora configurato,
+  elenca i punti da sistemare — config del progetto (segnalando quali fra
+  `POST_INSTALL`/`VERIFY`/`HTTP_CHECK`, o `POST_UP`/`HEALTHCHECK`, sono ancora
+  vuoti), vhost e unit systemd in bare, `.env` e compose in docker — e chiude con
+  i comandi da **rilanciare** nell'ordine giusto (`--dry-run`, `--no-db`, deploy
+  completo).
+
+  È **idempotente** (un checkout già presente viene segnalato ed esce `0`,
+  ricordando comunque di verificare la configurazione: è sicuro in un
+  provisioning rieseguibile), **non viene registrato nello storico** (non è stato
+  pubblicato nulla: `--rollback` non deve considerarlo un bersaglio), rispetta
+  `--dry-run`, e fallisce con un errore esplicito se la cartella esiste, non è
+  vuota e non è un repository git.
+
+  Nel giro: i messaggi di configurazione mancante in bare (`REPO_SSH_URL`,
+  `TARGET_PATH`) e docker (`SERVICE`) passano da `${VAR:?}` — che stampa un
+  errore interno di bash — a un `die` con la riga `Fix:`, come il resto dello
+  script.
 
   > **⚠️ Aggiornando da 2.0.0 servono due passaggi manuali, uno per server.** Il
   > numero minore di versione non li segnala da solo: falli entrambi, in
@@ -127,6 +220,30 @@ sotto [Storico 1.x](#storico-1x--bare-deploysh).
   il rollback è attivo di default. I `.ddep` richiedono l'aggiunta di
   `PROJECT_ROOT`. I comandi diventano `./deployer.sh <progetto>` per entrambe le
   modalità.
+
+  > **Migrare da una 1.x installata.** Le cartelle `bare/` e `docker/` non
+  > esistono più. Sul server (i percorsi sono quelli attuali, 2.1.x):
+  >
+  > ```bash
+  > cd /opt/deployer
+  > sudo wget -O deployer.sh \
+  >   https://raw.githubusercontent.com/sebyone/devops-deployer/main/linux/debian/deployer.sh
+  > sudo chmod +x deployer.sh
+  > sudo mkdir -p .deps
+  > sudo mv bare/conf/*.dep docker/conf/*.ddep .deps/ 2>/dev/null   # sposta le config
+  > sudo rm -rf bare docker                                         # via il vecchio
+  > ./deployer.sh --list                                            # verifica
+  > ```
+  >
+  > Ogni `.ddep` va completato con `PROJECT_ROOT` (percorso assoluto del
+  > checkout), altrimenti il deploy si ferma con un errore esplicito:
+  >
+  > ```bash
+  > PROJECT_ROOT="/opt/www/progetto"
+  > ```
+  >
+  > `./deploy.sh <p>` e `./ddeploy.sh <p>` diventano entrambi
+  > `./deployer.sh <p>`.
 
 ## Storico 1.x — bare (`deploy.sh`)
 
