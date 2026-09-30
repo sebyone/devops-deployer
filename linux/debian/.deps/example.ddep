@@ -68,9 +68,12 @@ SITE_URL=""                        # informativo, stampato a fine deploy
 
 # --- POST_UP: comandi eseguiti NEL container dopo 'up', in ordine ------------
 # Lanciati con `docker compose exec -T <SERVICE> sh -lc '<cmd>'`. Prefissa con
-# "db:" ciò che tocca il database: --no-db salta esattamente quelli.
+# "db:" ciò che tocca il database: --no-db salta esattamente quelli. Con una
+# LABEL ("db:seed ...") il comando entra in un SET separato, eseguibile da solo
+# con --db:seed; i "db:" senza label formano il set "default". Vedi --list-db.
 POST_UP=(
-  # "db: php artisan migrate --force"
+  # "db: php artisan migrate --force"        # set "default"
+  # "db:seed php artisan db:seed"            # set "seed"  -> --db:seed
   # "php artisan config:cache"
 )
 

@@ -38,6 +38,7 @@ reali sono git-ignored e vivono sui server o nei repo dei progetti.
 | [docs/DEPLOYER.md](docs/DEPLOYER.md) | **La guida**, in due parti: *Parte I* lo strumento (passi, parametri, stack, prerequisiti, troubleshooting), *Parte II* come rendere compatibile un progetto e il contratto dei tool `postdeploy`/`testenv`. |
 | [INSTALL.md](INSTALL.md) | Installazione su Linux: requisiti, primo progetto, aggiornamento, disinstallazione. |
 | [CHANGELOG.md](CHANGELOG.md) | Storico delle versioni e note di migrazione. |
+| [AI-facing.md](AI-facing.md) | Contratto in forma operativa per **agenti AI** che adeguano un progetto: struttura, config, sei regole dei tool, checklist verificabile. |
 
 **Il percorso `linux/debian/` è la piattaforma, non la struttura d'installazione.**
 Lo strumento è costruito e provato per Debian; una porta su un'altra piattaforma
@@ -75,9 +76,12 @@ Punti da conoscere prima di toccare qualcosa:
 - **`run …`** esegue, oppure stampa soltanto sotto `--dry-run`. Ogni comando che
   **modifica** qualcosa passa da `run`; le letture no. Aggiungendo un passo,
   verifica che `--dry-run` resti innocuo.
-- **Prefisso `db:`** — le voci di `POST_INSTALL`/`POST_UP` che toccano il
-  database si marcano `"db: …"`; `cmd_is_db`/`cmd_strip` le separano e `--no-db`
-  salta esattamente quelle.
+- **Prefisso `db:` e set con label** — le voci di `POST_INSTALL`/`POST_UP` che
+  toccano il database si marcano `"db: …"` (set `default`) o `"db:<label> …"`
+  (set nominato). `cmd_db_label` estrae il set, `cmd_strip` toglie il tag,
+  `cmd_db_selected` decide se eseguire in base a `--no-db` e `DB_ONLY`
+  (`--db:<label>`). Il tag vale **solo in testa** all'entry: `php artisan
+  db:seed` è un comando, non un tag. `--list-db` elenca i set dichiarati.
 - **Stack (solo bare).** [`apply_stack_defaults`](linux/debian/deployer.sh#L422) riempie **solo
   i valori vuoti**: ciò che la config imposta vince sempre. Per aggiungere uno
   stack basta un `case` qui — e aggiornare l'elenco nel messaggio d'errore, in
@@ -88,7 +92,9 @@ Punti da conoscere prima di toccare qualcosa:
   viene registrato. Le **migrazioni non vengono annullate**: è il progetto a
   dichiararle in `ROLLBACK_CMDS`.
 - **`ACTION` decide il ramo finale**: `deploy` (default), `rollback`, `init`,
-  `update`. `init` e `update` escono prima di `deploy_bare`/`deploy_docker`; un
+  `update`, `check`, `list-db`, `new`, `import`. `new` dispatcha **prima** della
+  risoluzione della config (scrive un file che non esiste ancora); `import` e
+  `list-db` **dopo** (servono `REPO_DIR` e `MODE`). `init` e `update` escono prima di `deploy_bare`/`deploy_docker`; un
   comando nuovo che non è un deploy si aggiunge lì, non dentro i due rami. `init`
   **non** chiama `state_record`: registrare qualcosa che non è stato pubblicato
   darebbe a `--rollback` un bersaglio falso.
@@ -97,6 +103,11 @@ Punti da conoscere prima di toccare qualcosa:
   già scritte restano leggibili e `state_prev_commit` (che legge `$2`) non si
   rompe. `CONF_REVISION` è opzionale e traccia la revisione della config, non la
   compatibilità.
+- **`--import` fonde, non copia.** La config del progetto porta i *passi*
+  (`STACK`, `POST_INSTALL`, `VERIFY`…), quella in `CONF_DIR` conserva i valori
+  della *macchina* (`TARGET_PATH`, `REPO_SSH_KEY`, `NGINX_VHOST`…). L'elenco da
+  preservare è in `import_config`: se aggiungi un parametro che descrive il
+  server, aggiungilo lì o un import lo azzererà.
 - **Config del progetto vs config in uso.** Dopo il checkout,
   `check_project_conf_revision` cerca la config versionata nel progetto (sotto
   `tools/`) e confronta la `CONF_REVISION` con quella in uso. È **solo un
@@ -161,6 +172,7 @@ allineati:
 5. [CHANGELOG.md](CHANGELOG.md) — **sempre**, con le note di migrazione se la modifica è incompatibile.
 6. [README.md](README.md) — se cambiano comandi, opzioni o versione.
 7. [INSTALL.md](INSTALL.md) — se cambiano requisiti, percorsi d'installazione o la procedura di update.
+8. [AI-facing.md](AI-facing.md) — se cambia il contratto con i progetti o l'elenco degli `STACK`: è la fonte che gli agenti AI seguono, e un'informazione stale lì produce progetti non conformi.
 
 Una versione nuova va rilasciata su `main`: i server si allineano con
 `./deployer.sh --update`, che scarica da

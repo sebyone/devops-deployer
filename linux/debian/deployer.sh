@@ -7,7 +7,7 @@ set -euo pipefail
 #  — bare-metal (nginx/systemd) and Docker Compose
 # -----------------------------------------------------------------------------
 #  File     : deployer.sh
-#  Version  : 2.2.0
+#  Version  : 2.5.0
 #  Author   : Paolo Lo Giacco <p.logiacco@sebyone.it>
 #  License  : proprietary — © 2026 Sebyone S.r.l. All rights reserved.
 # -----------------------------------------------------------------------------
@@ -43,7 +43,7 @@ set -euo pipefail
 #  it is hidden from a plain `ls` — use `ls -a`.)
 # =============================================================================
 
-DEPLOYER_VERSION="2.2.0"
+DEPLOYER_VERSION="2.5.0"
 
 # Canonical source of the tool: --update fetches this file and replaces itself.
 # The path carries the target platform (linux/debian): the tool is built and
@@ -65,10 +65,334 @@ err()  { echo "[$(date +'%F %T')] ERROR: $*" >&2; }
 die()  { err "$*"; exit 1; }
 
 # A POST_INSTALL/POST_UP entry may carry a leading "db:" tag marking it as a
-# command that touches the database (migration, seed, …). cmd_is_db / cmd_strip
-# split the two, so `--no-db` can skip exactly those and keep the rest.
-cmd_is_db() { [[ "$1" =~ ^[[:space:]]*db:[[:space:]]* ]]; }
-cmd_strip() { local c="$1"; c="${c#"${c%%[![:space:]]*}"}"; echo "${c#db:}" | sed 's/^[[:space:]]*//'; }
+# command that touches the database (migration, seed, …), optionally with a
+# LABEL that puts it in a named set:
+#
+#     "db: php artisan migrate"          -> set "default"
+#     "db:seed php artisan db:seed"      -> set "seed"
+#
+# so a run can ask for one set instead of all of them. A label is letters,
+# digits, '_' and '-': the first ':' after "db" opens it, the first space closes
+# it. Without a label the entry belongs to "default", which is what every
+# existing config does — nothing has to be rewritten.
+cmd_is_db() { cmd_db_label "$1" >/dev/null; }
+
+# The set an entry belongs to; fails when the entry is not a db: command.
+cmd_db_label() {
+  local c="${1#"${1%%[![:space:]]*}"}"
+  [[ "$c" =~ ^db:([A-Za-z0-9_-]+)[[:space:]] ]] && { echo "${BASH_REMATCH[1]}"; return 0; }
+  [[ "$c" =~ ^db:[[:space:]] ]] && { echo "default"; return 0; }
+  return 1
+}
+
+# The command itself, with the whole tag removed.
+cmd_strip() {
+  local c="${1#"${1%%[![:space:]]*}"}"
+  if [[ "$c" =~ ^db:[A-Za-z0-9_-]+[[:space:]] ]]; then
+    c="${c#db:}"; c="${c#*[[:space:]]}"
+  else
+    c="${c#db:}"
+  fi
+  echo "$c" | sed 's/^[[:space:]]*//'
+}
+
+# One-line description of what --no-db / --db:<label> do to this run.
+db_selection_note() {
+  if [[ "$SKIP_DB" == "yes" ]]; then echo " — DB commands skipped (--no-db)"
+  elif [[ ${#DB_ONLY[@]} -gt 0 ]]; then echo " — only DB set(s): ${DB_ONLY[*]}"
+  fi
+}
+
+# --list-db: which db: sets a project declares, and what is in them. Answers
+# "what can I pass to --db:?" without opening the config and reading tags by eye.
+# ── --new: write a first configuration, asking for what it cannot guess ───────
+# Interactive on purpose: this runs once per project, by a person, and the
+# prompts are where the defaults get explained. It never overwrites an existing
+# config — losing a working one to a typo'd project name is not worth the
+# convenience.
+# Reads from stdin, not /dev/tty: that keeps it usable interactively AND when
+# the answers are piped in, which is how it gets tested and scripted.
+ask() {   # $1 = prompt, $2 = default (may be empty), echoes the answer
+  local prompt="$1" def="${2:-}" reply=""
+  if [[ -n "$def" ]]; then
+    printf '  %s [%s]: ' "$prompt" "$def" >&2
+  else
+    printf '  %s: ' "$prompt" >&2
+  fi
+  read -r reply || true
+  echo >&2
+  echo "${reply:-$def}"
+}
+
+new_config() {
+
+  local name mode ext target repo key branch stack owner user group conf
+  echo "deployer.sh v$DEPLOYER_VERSION — new project configuration"
+  echo "  Answer the prompts; [value] is the default, Enter accepts it."
+  echo
+
+  name="${PROJECT:-}"
+  [[ -n "$name" ]] || name="$(ask 'Project name (base name of the config file)')"
+  [[ -n "$name" ]] || die "a project name is required"
+  [[ "$name" =~ ^[A-Za-z0-9._-]+$ ]] || die "invalid project name '$name' — use letters, digits, '.', '_' or '-'"
+
+  mode="$(ask 'Mode: bare (nginx/systemd) or docker (compose)' 'bare')"
+  case "$mode" in
+    bare)   ext="dep" ;;
+    docker) ext="ddep" ;;
+    *) die "invalid mode '$mode' — use 'bare' or 'docker'" ;;
+  esac
+
+  conf="$CONF_DIR/$name.$ext"
+  [[ -e "$conf" ]] && die "$conf already exists — refusing to overwrite.
+  Fix: edit it, remove it first, or choose another project name."
+
+  repo="$(ask 'Git repository (SSH URL)' 'git@github.com:sebyone/'"$name"'.git')"
+  [[ -n "$repo" ]] || die "REPO_SSH_URL is required"
+  branch="$(ask 'Branch to publish' 'main')"
+  key="$(ask 'SSH deploy key (empty = use the default agent/key)' '')"
+  [[ -n "$key" && ! -f "$key" ]] && err "note: $key does not exist yet — create it before deploying"
+
+  if [[ "$mode" == "bare" ]]; then
+    target="$(ask 'TARGET_PATH (absolute path to deploy into)' "/opt/www/$name")"
+    [[ "$target" == /* ]] || die "TARGET_PATH must be absolute (got '$target')"
+    stack="$(ask 'STACK (php-laravel php-nginx static-nginx node-spring-nginx python-nginx none)' 'php-nginx')"
+    case "$stack" in
+      php-laravel|php-nginx|static-nginx|node-spring-nginx|python-nginx|none) ;;
+      *) die "unknown STACK '$stack' — see --help for the supported profiles" ;;
+    esac
+    owner="$(ask 'Owner of the writable dirs, user:group' 'www-data:www-data')"
+    user="${owner%%:*}"; group="${owner#*:}"
+    [[ -n "$user" && -n "$group" ]] || die "owner must be 'user:group' (got '$owner')"
+  else
+    target="$(ask 'PROJECT_ROOT (absolute path to the project checkout)' "/opt/www/$name")"
+    [[ "$target" == /* ]] || die "PROJECT_ROOT must be absolute (got '$target')"
+    stack="$(ask 'SERVICE (compose service POST_UP/HEALTHCHECK run in)' 'app')"
+    owner="$(ask 'COMPOSE_FILE (absolute, or relative to PROJECT_ROOT)' 'docker-compose.yml')"
+  fi
+
+  if [[ "$DRY_RUN" == "yes" ]]; then
+    log "(dry-run) would write $conf"
+    return 0
+  fi
+
+  state_init >/dev/null 2>&1 || true
+  mkdir -p "$CONF_DIR" || die "cannot create $CONF_DIR"
+  {
+    echo "# ============================================================================="
+    echo "# $name — generated by deployer.sh v$DEPLOYER_VERSION on $(date +'%F %T')"
+    echo "# Review every value before the first deploy. Full reference: docs/DEPLOYER.md"
+    echo "# ============================================================================="
+    echo
+    echo "MIN_DEPLOYER_VERSION=\"$DEPLOYER_VERSION\""
+    echo "CONF_REVISION=\"1\"      # raise it whenever you change this file"
+    echo
+    echo "REPO_SSH_URL=\"$repo\""
+    echo "REPO_SSH_KEY=\"$key\""
+    echo "BRANCH=\"$branch\""
+    echo
+    if [[ "$mode" == "bare" ]]; then
+      echo "STACK=\"$stack\""
+      echo "TARGET_PATH=\"$target\""
+      echo "TARGET_USER=\"$user\""
+      echo "TARGET_GROUP=\"$group\""
+      echo
+      echo "# Provisioning, as root, in TARGET_PATH. Prefix with 'db:' what touches"
+      echo "# the database ('db:<label>' puts it in a named set — see --list-db)."
+      echo "POST_INSTALL=("
+      echo "  # \"npm ci && npm run build\""
+      echo "  # \"db: php artisan migrate --force\""
+      echo ")"
+      echo
+      echo "# Checks run as TARGET_USER, after permissions: what the live app will see."
+      echo "VERIFY=("
+      echo "  # \"php tools/testenv.php --no-mail\""
+      echo ")"
+      echo
+      echo "NGINX_VHOST=\"\"        # vhost to check for (the deploy does not write it)"
+    else
+      echo "PROJECT_ROOT=\"$target\""
+      echo "SERVICE=\"$stack\""
+      echo "COMPOSE_FILE=\"$owner\""
+      echo "ENV_FILE=\".env\""
+      echo "ENV_FILE_REQUIRED=\"yes\""
+      echo
+      echo "# Commands run inside the container after 'up'. Prefix with 'db:' what"
+      echo "# touches the database ('db:<label>' puts it in a named set)."
+      echo "POST_UP=("
+      echo "  # \"db: php artisan migrate --force\""
+      echo ")"
+      echo
+      echo "HEALTHCHECK=("
+      echo "  # \"php artisan about\""
+      echo ")"
+    fi
+    echo
+    echo "# Checks made from the HOST with curl: they prove vhost, TLS and routing."
+    echo "HTTP_CHECK=("
+    echo "  # \"https://$name.example.com/ 200\""
+    echo ")"
+    echo
+    echo "# What puts the previous code back in service after a rollback."
+    echo "ROLLBACK_CMDS=()"
+    echo
+    echo "SITE_URL=\"\""
+  } >"$conf" || die "cannot write $conf"
+  chmod 600 "$conf" 2>/dev/null || true
+
+  log "Written: $conf (mode 600)"
+  echo
+  log "It is a skeleton: POST_INSTALL, VERIFY and HTTP_CHECK are empty."
+  log "Next:"
+  log "  1. edit $conf — add the build/migration steps the project needs"
+  log "  2. $0 $name --dry-run     # validate config and pre-flight"
+  log "  3. $0 $name --init        # clone the code, then set up vhost/.env"
+  log "  4. $0 $name --no-db       # first deploy, database untouched"
+  return 0
+}
+
+# ── --import: take the config the project versions with its code ──────────────
+# The project's copy is the source of the deploy STEPS; the copy in CONF_DIR
+# holds what belongs to THIS machine (paths, keys, owner). So an import merges:
+# the project's file is the base, and the server-specific values already in use
+# are carried over — otherwise every import would wipe them and the next deploy
+# would run against the wrong paths.
+import_config() {
+  local src="" dst="$CONF_DIR/$PROJECT.${CONF_FILE##*.}"
+  local ext="${CONF_FILE##*.}" d
+
+  for d in "tools/devops/.deps" "tools/devops/deps" "tools/.deps" "tools/deps"; do
+    if [[ -f "$REPO_DIR/$d/$PROJECT.$ext" ]]; then src="$REPO_DIR/$d/$PROJECT.$ext"; break; fi
+  done
+  [[ -n "$src" ]] || die "no $PROJECT.$ext found under $REPO_DIR/tools/
+  Looked in: tools/devops/.deps, tools/devops/deps, tools/.deps, tools/deps
+  Fix: clone the project first ('$0 $PROJECT --init'), or add the config to it."
+
+  log "Source     : ${src#"$REPO_DIR"/}  (in the project)"
+  log "Destination: $dst  (used by this deployer)"
+
+  # Values that describe THIS machine, not the project: keep what is in use.
+  local -a keep
+  if [[ "$MODE" == "bare" ]]; then
+    keep=(TARGET_PATH TARGET_USER TARGET_GROUP REPO_SSH_KEY NGINX_VHOST SITE_URL)
+  else
+    keep=(PROJECT_ROOT ENV_FILE REPO_SSH_KEY DOCKER_NETWORK SITE_URL)
+  fi
+
+  local k cur out kept="" changed=""
+  out="$(cat "$src")" || die "cannot read $src"
+  for k in "${keep[@]}"; do
+    cur="$(sed -n "s/^[[:space:]]*$k[[:space:]]*=[[:space:]]*\(.*\)$/\1/p" "$dst" 2>/dev/null | head -n1)"
+    [[ -n "$cur" ]] || continue
+    if grep -qE "^[[:space:]]*$k[[:space:]]*=" <<<"$out"; then
+      out="$(sed "s|^[[:space:]]*$k[[:space:]]*=.*|$k=$cur|" <<<"$out")"
+    else
+      out="$out"$'\n'"$k=$cur"
+    fi
+    kept="$kept $k"
+  done
+
+  [[ -n "$kept" ]] && log "Kept from the current config:$kept"
+  changed="$(conf_declared_revision "$src")"
+  [[ -n "$changed" ]] && log "Incoming CONF_REVISION: $changed"
+
+  if [[ "$DRY_RUN" == "yes" ]]; then
+    log "(dry-run) would write $dst"
+    return 0
+  fi
+
+  if [[ -e "$dst" ]]; then
+    cp -p "$dst" "$dst.bak" || die "cannot back up $dst"
+    log "Backup: $dst.bak"
+  fi
+  printf '%s\n' "$out" >"$dst" || die "cannot write $dst"
+  chmod 600 "$dst" 2>/dev/null || true
+  log "Imported into $dst (mode 600)"
+  log "The project's copy is untouched: it stays versioned with the code."
+  echo
+  log "Review it, then: $0 $PROJECT --dry-run"
+  return 0
+}
+
+list_db_sets() {
+  local -a entries=()
+  local which="POST_INSTALL"
+  if [[ "$MODE" == "docker" ]]; then
+    which="POST_UP"; entries=("${POST_UP[@]:-}")
+  else
+    entries=("${POST_INSTALL[@]:-}")
+  fi
+
+  local entry lbl total=0
+  local -a labels=()
+  echo "DB SETS of '$PROJECT' ($MODE, $which)"
+  for entry in "${entries[@]:-}"; do
+    [[ -z "$entry" ]] && continue
+    lbl="$(cmd_db_label "$entry")" || continue
+    total=$((total + 1))
+    # First time this label is seen: print it as a heading.
+    if [[ ! " ${labels[*]:-} " == *" $lbl "* ]]; then
+      labels+=("$lbl")
+      echo "  $lbl"
+    fi
+    echo "      \$ $(cmd_strip "$entry")"
+  done
+
+  if [[ "$total" -eq 0 ]]; then
+    echo "  (none: no 'db:'-tagged command in $which)"
+    return 0
+  fi
+  echo
+  echo "  Run them all       : $0 $PROJECT"
+  echo "  Skip them all      : $0 $PROJECT --no-db"
+  echo "  Run only one set   : $0 $PROJECT --db:${labels[0]}"
+  [[ ${#labels[@]} -gt 1 ]] && echo "  Run several sets   : $0 $PROJECT --db:${labels[0]} --db:${labels[1]}"
+  return 0
+}
+
+# A --db:<label> naming a set the config does not declare is almost always a
+# typo: without this the run would silently skip every db: command and look
+# like it worked. Warn, but do not abort — the rest of the deploy is valid.
+warn_unknown_db_sets() {
+  [[ ${#DB_ONLY[@]} -gt 0 ]] || return 0
+  local -a declared=()
+  local entry lbl want
+  for entry in "$@"; do
+    [[ -z "$entry" ]] && continue
+    lbl="$(cmd_db_label "$entry")" || continue
+    [[ " ${declared[*]:-} " == *" $lbl "* ]] || declared+=("$lbl")
+  done
+  for want in "${DB_ONLY[@]}"; do
+    if [[ ! " ${declared[*]:-} " == *" $want "* ]]; then
+      err "--db:$want — no such DB set in this config (declared: ${declared[*]:-none})"
+      err "  Nothing from that set will run. See: $0 $PROJECT --list-db"
+    fi
+  done
+  return 0
+}
+
+# Why a db: entry was skipped, for the log line.
+db_skip_reason() {
+  if [[ "$SKIP_DB" == "yes" ]]; then echo "--no-db"
+  else echo "db set '$1' not selected"
+  fi
+}
+
+# Decide whether a db: entry runs, given --no-db and any --db:<label> asked for.
+# Returns 0 to run it, 1 to skip. Non-db entries never get here: they always run.
+#   --no-db              -> skip every db: command
+#   no --db:<label>      -> run them all (the behaviour before labels existed)
+#   one or more --db:x   -> run ONLY the sets named, so "rerun just the seed"
+#                           does not drag the migrations along with it
+cmd_db_selected() {   # $1 = label of the entry
+  [[ "$SKIP_DB" == "yes" ]] && return 1
+  [[ ${#DB_ONLY[@]} -eq 0 ]] && return 0
+  local want
+  for want in "${DB_ONLY[@]}"; do
+    [[ "$want" == "$1" ]] && return 0
+  done
+  return 1
+}
 
 # ── Argument parsing ──────────────────────────────────────────────────────────
 # Short form, on stderr: printed when the invocation is wrong (no project, bad
@@ -77,9 +401,11 @@ usage() {
   cat >&2 <<EOF
 Usage: $0 <project> [options]
        $0 --update | --check | --list | --help | --version
+       $0 <project> --list-db | --new | --import
   loads config from: $CONF_DIR/<project>.dep (bare) or .ddep (docker)
-  options: --init --bare --docker --no-db --no-git --no-build --rollback --no-rollback
-           --history --dry-run
+  commands: --new --import --init --rollback --history --list-db --check --update
+  options: --bare --docker --no-db --db:<label> --no-git --no-build --no-rollback
+           --dry-run
            (run '$0 --help' for the full description)
 EOF
   list_projects
@@ -112,6 +438,9 @@ USAGE
   $0 <project> --init           first local checkout: clone the repo, stop there
   $0 <project> --rollback       go back to the previous successful deploy
   $0 <project> --history        show the recorded deploy history
+  $0 <project> --list-db        list the DB sets the config declares
+  $0 [<project>] --new          write a first config, asking for what it needs
+  $0 <project> --import         take the config the project versions with its code
   $0 --update                   update this script, then check the configs
   $0 --check                    check the configs against this version
   $0 --list                     list the projects that have a config in .deps
@@ -142,6 +471,12 @@ OPTIONS
     --no-db         code-only update: skip the DB-touching commands — the
                     'db:'-tagged entries of POST_INSTALL / POST_UP (migrations,
                     seed). The database is left untouched.
+    --db:<label>    run ONLY the named DB set(s), skipping the others. A tagged
+                    entry belongs to a set: "db: ..." is the set 'default',
+                    "db:seed ..." is the set 'seed'. Repeat the flag for more
+                    than one (--db:seed --db:fixtures). Untagged commands always
+                    run. With no --db: flag every set runs, as before.
+                    See --list-db for what a config declares.
     --no-git        deploy the code already on disk, without fetching.
     --rollback      redeploy the commit of the previous successful deploy. It is
                     recorded too, so a second --rollback goes one step further
@@ -166,6 +501,18 @@ DEPLOY STEPS
   undone — declare that in ROLLBACK_CMDS if the project needs it.
 
 CONFIGURATION
+  Start one with '--new': it asks for name, mode, repository, branch, SSH key,
+  target path, stack and owner, then writes a commented skeleton (mode 600). It
+  never overwrites an existing config.
+
+  '--import' brings in the config a project versions with its code (looked up
+  under tools/devops/.deps, tools/devops/deps, tools/.deps, tools/deps). The
+  project's file supplies the deploy STEPS; the values that describe THIS machine
+  — TARGET_PATH, TARGET_USER/GROUP, REPO_SSH_KEY, NGINX_VHOST, SITE_URL (docker:
+  PROJECT_ROOT, ENV_FILE, DOCKER_NETWORK) — are carried over from the config in
+  use, so an import does not point the deploy at the wrong paths. The previous
+  file is kept as .bak, and the project's copy is left untouched.
+
   A config may declare the oldest tool it works with, and its own revision:
     MIN_DEPLOYER_VERSION="2.2.0"   compatibility with THIS script
     CONF_REVISION="3"              revision of the config file itself
@@ -203,6 +550,10 @@ EXAMPLES
   sudo $0 shareforces --init          # first checkout only: clone, then stop
   sudo $0 shareforces                 # full deploy (with migrations)
   sudo $0 shareforces --no-db         # code/assets only: does not touch the DB
+  sudo $0 shareforces --db:seed       # of the DB commands, run only the 'seed' set
+  $0 shareforces --list-db            # which DB sets this config declares
+  $0 --new                            # start a config from scratch (interactive)
+  sudo $0 shareforces --import        # take the config versioned in the project
   sudo $0 shareforces --dry-run       # show what it would do
   sudo $0 myapp --no-build            # docker: restart without rebuilding
   sudo $0 shareforces --history       # what was deployed, and when
@@ -383,6 +734,8 @@ self_update() {
 
 PROJECT=""
 SKIP_DB="no"          # --no-db: don't run DB-touching commands
+DB_ONLY=()            # --db:<label>: run ONLY these db: sets (empty = all of them)
+_lbl=""               # scratch for --db:<label> parsing
 SKIP_GIT="no"         # --no-git: use the code already on disk
 SKIP_BUILD="no"       # --no-build: docker mode, don't rebuild the image
 DO_ROLLBACK="ask"     # --rollback: redeploy the previous commit
@@ -398,8 +751,15 @@ for arg in "$@"; do
     -h|--help)    show_help; exit 0 ;;
     --update)     ACTION="update" ;;
     --check)      ACTION="check" ;;
+    --list-db)    ACTION="list-db" ;;
+    --new)        ACTION="new" ;;
+    --import)     ACTION="import" ;;
     --list)       list_projects_stdout; exit 0 ;;
     --no-db)      SKIP_DB="yes" ;;
+    --db:*)       _lbl="${arg#--db:}"
+                  [[ "$_lbl" =~ ^[A-Za-z0-9_-]+$ ]] ||
+                    die "invalid label in '$arg' — use letters, digits, '_' or '-' (e.g. --db:seed)"
+                  DB_ONLY+=("$_lbl") ;;
     --no-git)     SKIP_GIT="yes" ;;
     --no-build)   SKIP_BUILD="yes" ;;
     --rollback)   ACTION="rollback" ;;
@@ -421,6 +781,13 @@ done
 
 if [[ "$ACTION" == "update" ]]; then
   self_update
+  exit 0
+fi
+
+# --new writes a config that does not exist yet, so it must run BEFORE the
+# config lookup below (which would fail with "config file not found").
+if [[ "$ACTION" == "new" ]]; then
+  new_config
   exit 0
 fi
 
@@ -1116,7 +1483,7 @@ deploy_bare() {
   log "Config : $CONF_FILE${CONF_REVISION:+  (rev. $CONF_REVISION)}"
   log "Target : $TARGET_PATH  (branch: $BRANCH, owner: $TARGET_USER:$TARGET_GROUP)"
   log "Writable dirs: ${WRITABLE_DIRS:-<none>}"
-  log "Post-install: ${#POST_INSTALL[@]} command(s)$( [[ $SKIP_DB == yes ]] && echo ' — DB commands skipped (--no-db)' )"
+  log "Post-install: ${#POST_INSTALL[@]} command(s)$(db_selection_note)"
   log "Verify: ${#VERIFY[@]} command(s) (as $TARGET_USER)"
   log "Rollback on failure: $ROLLBACK"
 
@@ -1217,7 +1584,8 @@ deploy_bare() {
     local entry
     for entry in "${POST_INSTALL[@]:-}"; do
       [[ -z "$entry" ]] && continue
-      if cmd_is_db "$entry" && [[ "$SKIP_DB" == "yes" ]]; then continue; fi
+      _lbl="$(cmd_db_label "$entry" || true)"
+      [[ -n "$_lbl" ]] && ! cmd_db_selected "$_lbl" && continue
       read -r -a _pi_words <<< "$(cmd_strip "$entry")"
       [[ -n "${_pi_words[0]:-}" ]] && need_bin "${_pi_words[0]}"
     done
@@ -1348,6 +1716,8 @@ deploy_bare() {
   local entry cmd pi_index=0
   if [[ "${#POST_INSTALL[@]}" -gt 0 ]]; then
     [[ "$SKIP_DB" == "yes" ]] && log "--no-db: DB-touching post-install commands will be skipped"
+    [[ ${#DB_ONLY[@]} -gt 0 ]] && log "--db: only these DB set(s) will run: ${DB_ONLY[*]}"
+    warn_unknown_db_sets "${POST_INSTALL[@]:-}"
     log "Running post-install commands"
     for entry in "${POST_INSTALL[@]}"; do
       FAILED_STEP_INDEX="$pi_index"      # used by the rollback if this one fails
@@ -1355,8 +1725,9 @@ deploy_bare() {
       [[ -z "$entry" ]] && continue
       cmd="$(cmd_strip "$entry")"
       [[ -z "$cmd" ]] && continue
-      if cmd_is_db "$entry" && [[ "$SKIP_DB" == "yes" ]]; then
-        log "  (skip, --no-db) $cmd"
+      _lbl="$(cmd_db_label "$entry" || true)"
+      if [[ -n "$_lbl" ]] && ! cmd_db_selected "$_lbl"; then
+        log "  (skip, $(db_skip_reason "$_lbl")) $cmd"
         continue
       fi
       log "  \$ $cmd"
@@ -1525,7 +1896,7 @@ deploy_docker() {
   log "Compose file: $COMPOSE_FILE_ABS"
   log "Service     : $SERVICE   (env: $ENV_FILE_ABS)"
   log "Build       : $DO_BUILD   Git pull: $DO_GIT_PULL"
-  log "POST_UP     : ${#POST_UP[@]} command(s)$( [[ $SKIP_DB == yes ]] && echo ' — DB commands skipped (--no-db)' )"
+  log "POST_UP     : ${#POST_UP[@]} command(s)$(db_selection_note)"
   log "Healthcheck : ${#HEALTHCHECK[@]} in-container, ${#HTTP_CHECK[@]} HTTP"
   log "Rollback on failure: $ROLLBACK"
 
@@ -1627,6 +1998,8 @@ deploy_docker() {
   local entry cmd pu_index=0
   if [[ "${#POST_UP[@]}" -gt 0 ]]; then
     [[ "$SKIP_DB" == "yes" ]] && log "--no-db: the 'db:'-tagged POST_UP commands will be skipped"
+    [[ ${#DB_ONLY[@]} -gt 0 ]] && log "--db: only these DB set(s) will run: ${DB_ONLY[*]}"
+    warn_unknown_db_sets "${POST_UP[@]:-}"
     log "Running post-up commands in '$SERVICE'"
     for entry in "${POST_UP[@]}"; do
       FAILED_STEP_INDEX="$pu_index"      # used by the rollback if this one fails
@@ -1634,8 +2007,9 @@ deploy_docker() {
       [[ -z "$entry" ]] && continue
       cmd="$(cmd_strip "$entry")"
       [[ -z "$cmd" ]] && continue
-      if cmd_is_db "$entry" && [[ "$SKIP_DB" == "yes" ]]; then
-        log "  (skip, --no-db) $cmd"
+      _lbl="$(cmd_db_label "$entry" || true)"
+      if [[ -n "$_lbl" ]] && ! cmd_db_selected "$_lbl"; then
+        log "  (skip, $(db_skip_reason "$_lbl")) $cmd"
         continue
       fi
       log "  \$ ($SERVICE) $cmd"
@@ -1737,6 +2111,19 @@ fi
 
 DEPLOYED_COMMIT=""
 ROLLBACK_REF=""
+
+# --list-db needs the config loaded (it reads POST_INSTALL/POST_UP), so it is
+# dispatched here rather than next to --check, which works without a project.
+if [[ "$ACTION" == "list-db" ]]; then
+  list_db_sets
+  exit 0
+fi
+
+# --import reads the checkout, so it needs REPO_DIR and MODE resolved.
+if [[ "$ACTION" == "import" ]]; then
+  import_config
+  exit 0
+fi
 
 if [[ "$ACTION" == "init" ]]; then
   [[ "$DRY_RUN" == "yes" ]] && log "DRY RUN — no change will be made"

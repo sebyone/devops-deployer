@@ -15,6 +15,112 @@ sotto [Storico 1.x](#storico-1x--bare-deploysh).
 
 ## Versioni
 
+- **2.5.0** — nuovi `--new` e `--import`: creare una configurazione e portarla in
+  uso dal progetto.
+
+  **Nuovo: `--new`**, crea una configurazione da zero. Interattivo per scelta —
+  gira una volta per progetto, fatto da una persona, e le domande sono il posto
+  giusto per spiegare i default. Chiede nome, modalità, repository, ramo, chiave
+  SSH, percorso di destinazione, `STACK` e owner, validando ogni risposta: uno
+  `STACK` inesistente o un percorso relativo sono errori immediati, non problemi
+  da scoprire al primo deploy.
+
+  Scrive uno scheletro commentato con mode `600`, già compatibile
+  (`MIN_DEPLOYER_VERSION` e `CONF_REVISION="1"` valorizzati), e **non sovrascrive
+  mai** una config esistente. Le risposte si possono pipare, quindi resta usabile
+  in uno script.
+
+  ```bash
+  ./deployer.sh --new
+  ```
+
+  **Nuovo: `--import`**, porta in uso la config che il progetto versiona col
+  codice (`tools/devops/.deps/<progetto>.dep` e le varianti già note allo
+  strumento). Non è una copia: è una **fusione**, perché i due file descrivono
+  cose diverse.
+
+  | Da dove | Cosa |
+  |---|---|
+  | dal progetto | `STACK`, `POST_INSTALL`/`POST_UP`, `VERIFY`, `HEALTHCHECK`, `ROLLBACK_CMDS`, `CONF_REVISION` — i passi del deploy |
+  | conservato dal server | `TARGET_PATH`, `TARGET_USER`/`GROUP`, `REPO_SSH_KEY`, `NGINX_VHOST`, `SITE_URL` (docker: `PROJECT_ROOT`, `ENV_FILE`, `DOCKER_NETWORK`) |
+
+  Senza questa distinzione ogni import punterebbe il deploy ai percorsi scritti
+  nel repository del progetto, cioè quelli di un'altra macchina. La versione
+  precedente resta come `.bak` e **la copia nel progetto non viene toccata**: è
+  la fonte, versionata col codice. `--dry-run` mostra cosa farebbe senza
+  scrivere.
+
+  ```bash
+  ./deployer.sh progetto --import
+  ```
+
+- **2.4.0** — nuovo `AI-facing.md`, sezione README su come istruire un agente AI,
+  esempi d'uso aggiornati.
+
+  **Nuovo: [`AI-facing.md`](AI-facing.md)**, istruzioni per gli **agenti AI**
+  che devono rendere un progetto conforme al contratto di `deployer.sh`. Non
+  duplica la Parte II della guida: la riformula in modo operativo, con le
+  decisioni da prendere leggendo il progetto, i modelli di config da adattare,
+  le sei regole del contratto dei tool, i criteri di idempotenza e una
+  **checklist verificabile** punto per punto, più la sequenza di comandi con cui
+  provare il risultato.
+
+  Dice anche cosa *non* fare: non copiare lo strumento nel progetto se c'è
+  un'installazione centralizzata, non inventare parametri, non far scrivere al
+  deploy vhost e unit systemd. E dichiara l'ambito: se il compito riguarda la
+  produzione, l'agente deve fermarsi.
+
+  Il README guadagna la sezione **«Far adeguare un progetto da un agente AI»**:
+  come consegnare il file (il repository è privato, quindi l'agente non può
+  scaricarlo da solo) e tre prompt pronti — primo adeguamento, revisione contro
+  la checklist, adeguamento parziale. Il prompt principale chiede all'agente di
+  **fermarsi dopo l'analisi** e attendere conferma: modalità e `STACK` decidono
+  tutto il resto, e correggerli dopo significa rifare il lavoro.
+
+  Aggiornati gli esempi d'uso in README e `INSTALL.md` con i set `db:` e
+  `--list-db` introdotti nella 2.3.0.
+
+- **2.3.0** — set `db:` con label, nuovi `--db:<label>` e `--list-db`.
+
+  **Nuovo: i comandi `db:` possono stare in set distinti.** Il tag accetta una
+  label dopo i due punti:
+
+  ```bash
+  POST_INSTALL=(
+    "npm ci && npm run build"                 # nessun tag: gira sempre
+    "db: php artisan migrate --force"         # set "default"
+    "db:seed php artisan db:seed"             # set "seed"
+    "db:fixtures php artisan fixtures:load"   # set "fixtures"
+  )
+  ```
+
+  Un `db:` senza label appartiene al set **`default`**: le config esistenti non
+  vanno toccate e si comportano esattamente come prima.
+
+  **Nuovo: `--db:<label>`** esegue **solo** i set indicati, saltando gli altri, ed
+  è ripetibile. I comandi senza tag girano comunque, in ogni combinazione:
+
+  | Comando | Esegue |
+  |---|---|
+  | `./deployer.sh p` | tutti i set (come prima) |
+  | `./deployer.sh p --no-db` | nessun set |
+  | `./deployer.sh p --db:seed` | solo `seed` |
+  | `./deployer.sh p --db:seed --db:fixtures` | `seed` e `fixtures` |
+
+  Serve a rigirare un singolo passo — «ricarica le fixtures» — senza trascinarsi
+  dietro le migrazioni.
+
+  **Nuovo: `--list-db`** elenca i set che una config dichiara, con i comandi di
+  ciascuno e gli esempi d'uso, così non serve aprire il file per sapere cosa
+  passare a `--db:`.
+
+  Chiedere un set che la config non dichiara produce un **avviso esplicito**: è
+  quasi sempre un refuso, e senza l'avviso la run salterebbe ogni comando `db:`
+  sembrando riuscita. Non blocca il deploy, che per il resto è valido.
+
+  Il tag va riconosciuto solo in testa all'entry: `php artisan db:seed` resta un
+  comando normale, non un tag.
+
 - **2.2.0** — verifica di compatibilità delle configurazioni, revisione della
   config nello storico e avviso di disallineamento con quella versionata nel
   progetto, nuovo `--check`, correzione dell'indirizzo dell'autore.

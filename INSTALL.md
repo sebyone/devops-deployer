@@ -1,6 +1,6 @@
 # Installazione — Linux
 
-> **Sebyone S.r.l.** — <https://sebyone.it> · `deployer.sh` v2.2.0
+> **Sebyone S.r.l.** — <https://sebyone.it> · `deployer.sh` v2.5.0
 > © 2026 Sebyone S.r.l. — proprietary, all rights reserved.
 > Guida completa: **[docs/DEPLOYER.md](docs/DEPLOYER.md)** · versioni:
 > **[CHANGELOG.md](CHANGELOG.md)**
@@ -51,7 +51,7 @@ sudo wget -O deployer.sh \
   https://raw.githubusercontent.com/sebyone/devops-deployer/main/linux/debian/deployer.sh
 sudo chmod +x deployer.sh
 
-./deployer.sh --version    # deployer.sh v2.2.0 — Sebyone S.r.l.
+./deployer.sh --version    # deployer.sh v2.5.0 — Sebyone S.r.l.
 ./deployer.sh --list       # nessun progetto configurato: è corretto
 ```
 
@@ -71,6 +71,16 @@ configurazioni e storico (`.state/`). Entrambe iniziano con un punto, quindi
 ---
 
 ## 3. Configurare un progetto
+
+La via rapida è `--new`, che chiede i dati e scrive uno scheletro commentato
+(mode `600`), senza mai sovrascrivere una config esistente:
+
+```bash
+cd /opt/deployer
+sudo ./deployer.sh --new
+```
+
+In alternativa, partendo dai template:
 
 ```bash
 cd /opt/deployer/.deps
@@ -120,11 +130,22 @@ sudo ./deployer.sh progetto --history     # da qui --rollback ha un bersaglio
 Il `--no-db` separato distingue «il codice non si costruisce / i permessi sono
 sbagliati» da «la migrazione fallisce».
 
+I comandi marcati `db:` nella config possono stare in **set** distinti,
+eseguibili singolarmente:
+
+```bash
+./deployer.sh progetto --list-db          # quali set dichiara la config
+sudo ./deployer.sh progetto --db:seed     # esegue solo il set "seed"
+sudo ./deployer.sh progetto --db:seed --db:fixtures   # due set
+```
+
 > Se esistono sia `progetto.dep` sia `progetto.ddep`, scegli la modalità:
 > `sudo ./deployer.sh progetto --bare` oppure `--docker`.
 
 Cosa deve fornire il progetto (tool `postdeploy` / `testenv`, contratto, esempi):
 [Parte II della guida](docs/DEPLOYER.md#parte-ii--rendere-compatibile-un-progetto).
+Se il lavoro lo fa un agente AI, passagli **[AI-facing.md](AI-facing.md)**: lo
+stesso contratto in forma operativa, con una checklist verificabile.
 
 ---
 
@@ -172,7 +193,7 @@ sudo DEPLOYER_UPDATE_URL="<raw-url-con-token>" ./deployer.sh --update
 > cd /opt/deployer
 > sudo wget -O deployer.sh \
 >   https://raw.githubusercontent.com/sebyone/devops-deployer/main/linux/debian/deployer.sh
-> sudo chmod +x deployer.sh && ./deployer.sh --version   # v2.2.0
+> sudo chmod +x deployer.sh && ./deployer.sh --version   # v2.5.0
 > sudo mv conf .deps
 > ./deployer.sh --list                                   # rielenca i progetti
 > ```

@@ -63,10 +63,14 @@ COMPOSER_FLAGS="--no-dev --no-interaction --prefer-dist --optimize-autoloader"
 
 # --- Post-install (in TARGET_PATH, in ordine) --------------------------------
 # Prefissa con "db:" i comandi che toccano il database: --no-db li salta.
+# Con una LABEL dopo i due punti ("db:seed ...") il comando entra in un SET
+# separato, eseguibile da solo con --db:seed. I "db:" senza label formano il
+# set "default". "./deployer.sh <progetto> --list-db" elenca i set dichiarati.
 # I tool di progetto (tools/postdeploy.sh, ecc.) si richiamano da qui.
 POST_INSTALL=(
   # "npm ci && npm run build"
-  # "db: php artisan migrate --force"
+  # "db: php artisan migrate --force"        # set "default"
+  # "db:seed php artisan db:seed"            # set "seed"  -> --db:seed
   # "php artisan config:cache"
 )
 

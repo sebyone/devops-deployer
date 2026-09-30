@@ -3,7 +3,7 @@
 > **Sebyone S.r.l.** — <https://sebyone.it>
 > Parametric deploy tool per ambienti di test/stage/locale — bare-metal
 > (nginx/systemd) e Docker Compose
-> Version **2.2.0** · Author: Paolo Lo Giacco <p.logiacco@sebyone.it>
+> Version **2.5.0** · Author: Paolo Lo Giacco <p.logiacco@sebyone.it>
 > © 2026 Sebyone S.r.l. — proprietary, all rights reserved.
 
 Un solo script pubblica quanti progetti vuoi, in due modalità, sugli ambienti di
@@ -48,14 +48,16 @@ Installazione: **[INSTALL.md](../INSTALL.md)** · versioni:
 **Parte I — Lo strumento**
 
 1. [Uso](#uso)
-2. [`--init` — primo checkout locale](#--init--primo-checkout-locale)
-3. [Passi del deploy](#passi-del-deploy)
-4. [Rollback](#rollback)
-5. [`--update` — aggiornare lo strumento](#--update--aggiornare-lo-strumento)
-6. [File di configurazione](#file-di-configurazione)
-7. [`POST_INSTALL` / `POST_UP`, `VERIFY`, `HTTP_CHECK`, directory](#post_install--post_up--comandi-di-provisioning)
-8. [`STACK` — profili di deploy](#stack--profili-di-deploy-modalità-bare)
-9. [Note operative](#note-operative)
+2. [`--new` — creare una configurazione](#--new--creare-una-configurazione)
+3. [`--import` — importare la config dal progetto](#--import--importare-la-config-dal-progetto)
+4. [`--init` — primo checkout locale](#--init--primo-checkout-locale)
+5. [Passi del deploy](#passi-del-deploy)
+6. [Rollback](#rollback)
+7. [`--update` — aggiornare lo strumento](#--update--aggiornare-lo-strumento)
+8. [File di configurazione](#file-di-configurazione)
+9. [`POST_INSTALL` / `POST_UP`, `VERIFY`, `HTTP_CHECK`, directory](#post_install--post_up--comandi-di-provisioning)
+10. [`STACK` — profili di deploy](#stack--profili-di-deploy-modalità-bare)
+11. [Note operative](#note-operative)
 
 **Parte II — Rendere compatibile un progetto**
 
@@ -89,6 +91,10 @@ Installazione: **[INSTALL.md](../INSTALL.md)** · versioni:
 | `--bare` | entrambe | forza `<progetto>.dep` (bare); serve solo se esistono entrambe le config |
 | `--docker` | entrambe | forza `<progetto>.ddep` (docker); mutuamente esclusiva con `--bare` |
 | `--no-db` | entrambe | **aggiornamento di solo codice**: salta i comandi marcati `db:` in `POST_INSTALL`/`POST_UP` (migrazioni, seed), lasciando il database intatto |
+| `--db:<label>` | entrambe | esegue **solo** i set `db:` indicati, saltando gli altri; ripetibile ([sotto](#set-db-con-label)) |
+| `--list-db` | entrambe | elenca i set `db:` dichiarati dalla config ([sotto](#set-db-con-label)) |
+| `--new` | — | crea una configurazione da zero, interattivo ([sotto](#--new--creare-una-configurazione)) |
+| `--import` | entrambe | importa la config versionata nel progetto ([sotto](#--import--importare-la-config-dal-progetto)) |
 | `--no-git` | entrambe | pubblica il codice già su disco, senza fetch |
 | `--rollback` | entrambe | ripubblica il commit del **deploy precedente** (vedi `--history`) |
 | `--no-rollback` | entrambe | in caso di errore lascia l'albero alla versione fallita invece di ripristinarlo |
@@ -112,6 +118,72 @@ cartella delle config si cambia con `DEPLOYER_CONF_DIR`, quella dello stato con
 Esegui con `sudo` sul server in modalità bare (fa `chown` a `www-data` e ricarica
 nginx). Il pre-flight dei permessi fa fallire subito una run `sudo`
 mal configurata, invece di applicare modifiche a metà.
+
+---
+
+## `--new` — creare una configurazione
+
+```bash
+./deployer.sh --new              # chiede anche il nome
+./deployer.sh progetto --new     # nome già dato
+```
+
+Interattivo per scelta: gira una volta per progetto, fatto da una persona, e le
+domande sono il posto giusto per spiegare i default. Chiede nome, modalità
+(bare/docker), repository, ramo, chiave SSH, percorso di destinazione, `STACK` e
+owner — validando ogni risposta: un `STACK` inesistente o un percorso relativo
+sono errori immediati, non problemi da scoprire al primo deploy.
+
+Scrive uno **scheletro commentato** con mode `600`, già compatibile
+(`MIN_DEPLOYER_VERSION` e `CONF_REVISION="1"` valorizzati), lasciando vuoti
+`POST_INSTALL`, `VERIFY` e `HTTP_CHECK`: quelli li sa solo il progetto. Alla fine
+stampa i passi successivi.
+
+**Non sovrascrive mai** una config esistente: perdere una configurazione
+funzionante per un nome digitato male non vale la comodità.
+
+Le risposte si possono anche pipare, il che lo rende usabile in uno script:
+
+```bash
+printf 'progetto
+bare
+git@github.com:org/progetto.git
+main
+
+/opt/www/progetto
+php-laravel
+www-data:www-data
+'   | ./deployer.sh --new
+```
+
+---
+
+## `--import` — importare la config dal progetto
+
+```bash
+./deployer.sh progetto --import
+```
+
+Un progetto può versionare la propria config accanto al codice
+(`tools/devops/.deps/<progetto>.dep`). Quella copia descrive **come si
+pubblica**; la copia sul server descrive **dove**. `--import` le fonde:
+
+| Da dove | Cosa |
+|---|---|
+| **dal progetto** | `STACK`, `POST_INSTALL`/`POST_UP`, `VERIFY`, `HEALTHCHECK`, `ROLLBACK_CMDS`, `CONF_REVISION` — i passi del deploy |
+| **conservato dal server** | `TARGET_PATH`, `TARGET_USER`, `TARGET_GROUP`, `REPO_SSH_KEY`, `NGINX_VHOST`, `SITE_URL` (docker: `PROJECT_ROOT`, `ENV_FILE`, `DOCKER_NETWORK`) |
+
+Senza questa distinzione ogni import punterebbe il deploy ai percorsi di un'altra
+macchina — quelli scritti nel repository del progetto.
+
+Il file viene cercato nel checkout già presente sul server, nelle stesse
+posizioni del controllo di disallineamento: `tools/devops/.deps/`,
+`tools/devops/deps/`, `tools/.deps/`, `tools/deps/`. Serve quindi che il progetto
+sia già clonato (`--init` o un deploy precedente).
+
+La versione precedente resta come `.bak`, e **la copia nel progetto non viene
+toccata**: è versionata col codice, ed è la fonte. Con `--dry-run` mostra cosa
+farebbe senza scrivere.
 
 ---
 
@@ -534,6 +606,60 @@ POST_INSTALL=(
   "php artisan config:cache"
 )
 ```
+
+### Set `db:` con label
+
+Il tag accetta una **label** dopo i due punti, che raggruppa i comandi in set
+distinti:
+
+```bash
+POST_INSTALL=(
+  "npm ci && npm run build"                 # nessun tag: gira sempre
+  "db: php artisan migrate --force"         # set "default"
+  "db:seed php artisan db:seed"             # set "seed"
+  "db:fixtures php artisan fixtures:load"   # set "fixtures"
+)
+```
+
+Un `db:` senza label appartiene al set **`default`**, quindi le config esistenti
+non vanno riscritte: continuano a funzionare esattamente come prima.
+
+`--db:<label>` esegue **solo** i set indicati, ed è ripetibile:
+
+| Comando | Cosa esegue |
+|---|---|
+| `./deployer.sh p` | build + migrate + seed + fixtures (tutti) |
+| `./deployer.sh p --no-db` | solo build |
+| `./deployer.sh p --db:seed` | build + seed |
+| `./deployer.sh p --db:seed --db:fixtures` | build + seed + fixtures |
+| `./deployer.sh p --db:default` | build + migrate |
+
+I comandi **senza** tag girano sempre, in ogni combinazione: la selezione
+riguarda solo i `db:`. Serve a rigirare un singolo passo — «ricarica le
+fixtures» — senza trascinarsi dietro le migrazioni.
+
+`--list-db` mostra cosa dichiara una config, senza doverla aprire:
+
+```
+$ ./deployer.sh progetto --list-db
+DB SETS of 'progetto' (bare, POST_INSTALL)
+  default
+      $ php artisan migrate --force
+  seed
+      $ php artisan db:seed
+  fixtures
+      $ php artisan fixtures:load
+
+  Run them all       : ./deployer.sh progetto
+  Skip them all      : ./deployer.sh progetto --no-db
+  Run only one set   : ./deployer.sh progetto --db:default
+  Run several sets   : ./deployer.sh progetto --db:default --db:seed
+```
+
+Una label è fatta di lettere, cifre, `_` e `-`. Chiedere un set che la config
+non dichiara produce un avviso esplicito (è quasi sempre un refuso: senza
+l'avviso, la run salterebbe ogni comando `db:` sembrando riuscita), ma non
+blocca il deploy.
 
 ## `VERIFY` — verifiche come `TARGET_USER` (solo bare)
 
@@ -1526,6 +1652,9 @@ Raccolti dai deploy reali, in ordine di quanto costano.
 ## Riferimenti
 
 - **[INSTALL.md](../INSTALL.md)** — scaricare e installare lo strumento su Linux.
+- **[AI-facing.md](../AI-facing.md)** — la Parte II in forma operativa, per
+  agenti AI che devono adeguare un progetto: struttura, config, contratto e una
+  checklist verificabile.
 - **[CHANGELOG.md](../CHANGELOG.md)** — storico delle versioni e note di migrazione.
 - **`.deps/example.dep` / `.deps/example.ddep`** — i template commentati da cui
   partire, accanto allo script (`linux/debian/.deps/` nel repository).

@@ -1,7 +1,7 @@
 # devops-deployer
 
 > **Sebyone S.r.l.** — <https://sebyone.it> · proprietary, © 2026 Sebyone S.r.l.
-> Version **2.2.0** · Author: Paolo Lo Giacco <p.logiacco@sebyone.it>
+> Version **2.5.0** · Author: Paolo Lo Giacco <p.logiacco@sebyone.it>
 
 Strumento di deploy parametrico per gli ambienti di **test, stage e locale**: un
 solo script bash pubblica molti progetti, prendendo il codice dalla loro
@@ -43,6 +43,17 @@ sudo chmod +x deployer.sh
 
 ## Configurare un progetto
 
+La via rapida è `--new`: chiede nome, modalità, repository, ramo, chiave SSH,
+percorso di destinazione, stack e owner, poi scrive uno scheletro commentato
+(mode `600`). Non sovrascrive mai una config esistente.
+
+```bash
+cd /opt/deployer
+sudo ./deployer.sh --new
+```
+
+In alternativa, partendo dai template:
+
 ```bash
 cd /opt/deployer/.deps
 
@@ -76,6 +87,29 @@ sudo ./deployer.sh progetto --init        # primo checkout: clona e si ferma
 sudo ./deployer.sh progetto --no-db       # primo deploy, database intatto
 sudo ./deployer.sh progetto               # deploy completo
 ```
+
+I comandi che toccano il database si marcano `db:` nella config e possono stare
+in **set** distinti, eseguibili singolarmente:
+
+```bash
+./deployer.sh progetto --list-db          # quali set dichiara la config
+sudo ./deployer.sh progetto --no-db       # nessun set: solo codice e asset
+sudo ./deployer.sh progetto --db:seed     # solo il set "seed"
+sudo ./deployer.sh progetto --db:seed --db:fixtures   # due set
+```
+
+Se il progetto versiona la propria config (in `tools/devops/.deps/`), allineala
+a quella in uso senza perdere i valori di questa macchina:
+
+```bash
+sudo ./deployer.sh progetto --import      # dal checkout già sul server
+```
+
+L'import prende dal progetto i **passi** del deploy (`STACK`, `POST_INSTALL`,
+`VERIFY`, `CONF_REVISION`) e conserva ciò che descrive **questa macchina**:
+`TARGET_PATH`, `TARGET_USER`/`GROUP`, `REPO_SSH_KEY`, `NGINX_VHOST`, `SITE_URL`
+(in docker: `PROJECT_ROOT`, `ENV_FILE`, `DOCKER_NETWORK`). Tiene un `.bak` e
+lascia intatta la copia nel progetto.
 
 Se qualcosa va storto:
 
@@ -111,6 +145,9 @@ CONF_REVISION="3"              # revisione di questo file
 | `./deployer.sh <progetto> --init` | **Primo checkout**: clona la repo e si ferma |
 | `./deployer.sh <progetto> --rollback` | Ripubblica il commit del **deploy precedente** |
 | `./deployer.sh <progetto> --history` | Deploy registrati e target di `--rollback` |
+| `./deployer.sh <progetto> --list-db` | Elenca i set `db:` dichiarati dalla config |
+| `./deployer.sh --new` | **Crea una configurazione** da zero, interattivo |
+| `./deployer.sh <progetto> --import` | **Importa** la config versionata nel progetto, conservando i valori di questa macchina |
 | `./deployer.sh --list` | Progetti configurati, con la loro modalità |
 | `./deployer.sh --update` | Aggiorna lo script, poi verifica le config |
 | `./deployer.sh --check` | Verifica le config contro la versione installata |
@@ -124,6 +161,8 @@ CONF_REVISION="3"              # revisione di questo file
 | `--init` | entrambe | Clona e si ferma, prima che qualcosa venga eseguito. Idempotente. |
 | `--bare` / `--docker` | entrambe | Forza `.dep` / `.ddep`: serve se esistono **entrambi** per lo stesso nome |
 | `--no-db` | entrambe | Solo codice: salta i comandi marcati `db:` (migrazioni, seed) |
+| `--db:<label>` | entrambe | Esegue **solo** i set `db:` indicati; ripetibile (`--db:seed --db:fixtures`) |
+| `--list-db` | entrambe | Elenca i set `db:` dichiarati dalla config |
 | `--no-git` | entrambe | Pubblica il codice già su disco, senza fetch |
 | `--no-rollback` | entrambe | In caso di errore lascia l'albero alla versione fallita |
 | `--dry-run` | entrambe | Stampa i passi senza cambiare nulla |
@@ -169,6 +208,7 @@ devops-deployer/
 ├── docs/DEPLOYER.md       la guida: lo strumento + onboarding di un progetto
 ├── INSTALL.md             installazione su Linux
 ├── CHANGELOG.md           storico delle versioni
+├── AI-facing.md           istruzioni per agenti AI
 └── README.md
 ```
 
@@ -182,6 +222,94 @@ Ogni **progetto** fornisce, nel proprio repository: la configurazione
 
 ---
 
+## Far adeguare un progetto da un agente AI
+
+[AI-facing.md](AI-facing.md) è il contratto in forma operativa: struttura da
+creare, modelli di configurazione, le sei regole che i tool devono rispettare e
+una checklist verificabile. È scritto per essere dato **a un agente**, non letto
+da una persona.
+
+**Primo passo: mettiglielo in mano.** Il repository è privato, quindi l'agente
+non può scaricarlo da solo: copia il file nel repo del progetto, oppure incollane
+il contenuto nel prompt.
+
+```bash
+# dal repo del progetto da adeguare
+curl -fsSL -o AI-facing.md \
+  https://raw.githubusercontent.com/sebyone/devops-deployer/main/AI-facing.md
+```
+
+### Prompt per il primo adeguamento
+
+Sostituisci `<progetto>` e l'URL della repo. Il resto è deliberato: chiede
+un'analisi prima delle modifiche, e la checklist come criterio di completamento.
+
+```text
+Leggi AI-facing.md: è il contratto dello strumento di deploy `deployer.sh`
+che pubblicherà questo progetto su un ambiente di test.
+
+Adegua QUESTO repository a quel contratto.
+
+1. Prima analizza il progetto e dimmi cosa hai dedotto, senza modificare nulla:
+   modalità (bare o docker), STACK, se serve una build, se c'è uno schema DB,
+   cosa scrive l'app a runtime. Motiva ogni deduzione con i file che l'hanno
+   suggerita.
+2. Aspetta la mia conferma.
+3. Poi crea la struttura e i file: la configurazione in
+   tools/devops/.deps/<progetto>.dep (o .ddep), il tool postdeploy e il
+   self-test testenv, seguendo le sei regole della sezione 4.
+4. Chiudi verificando la checklist della sezione 7, voce per voce, e dimmi
+   quali punti non puoi soddisfare e perché.
+
+Dati del progetto:
+- nome: <progetto>
+- repo: git@github.com:<org>/<progetto>.git
+- ambiente di destinazione: test
+```
+
+**Perché il passo 2.** Le deduzioni della sezione 1 (modalità, `STACK`) decidono
+tutto il resto: correggerle dopo significa rifare il lavoro. Se sbaglia lì, il
+resto sarà coerentemente sbagliato.
+
+### Prompt per una revisione
+
+Quando il progetto è già adeguato e vuoi solo un controllo:
+
+```text
+Leggi AI-facing.md. Verifica questo repository contro la checklist della
+sezione 7, voce per voce, senza modificare nulla. Per ogni voce rispondi
+OK / NON CONFORME / NON APPLICABILE, e per le non conformi indica il file,
+la riga e la correzione minima.
+```
+
+### Prompt per un adeguamento parziale
+
+```text
+Leggi AI-facing.md, sezione 4 (contratto dei tool) e sezione 5 (idempotenza).
+Rivedi tools/postdeploy.sh: deve uscire non-zero sui fallimenti, propagare
+l'exit code dei processi figli e usare percorsi relativi alla root.
+Non toccare altro.
+```
+
+### Cosa verificare tu, dopo
+
+L'agente non ha accesso al server: la prova finale resta manuale.
+
+```bash
+/opt/deployer/deployer.sh <progetto> --list-db   # i set db: sono quelli attesi
+sudo /opt/deployer/deployer.sh <progetto> --dry-run
+sudo /opt/deployer/deployer.sh <progetto> --init
+sudo /opt/deployer/deployer.sh <progetto> --no-db
+```
+
+> Tre cose che l'agente **non** deve fare, e che AI-facing.md gli dice
+> esplicitamente: copiare `deployer.sh` dentro il progetto quando esiste già
+> un'installazione centralizzata, inventare parametri di configurazione, far
+> scrivere al deploy i vhost nginx o le unit systemd. Se le vedi nel risultato,
+> il file non è stato letto.
+
+---
+
 ## Documentazione
 
 - **[INSTALL.md](INSTALL.md)** — installare, configurare, aggiornare, disinstallare.
@@ -190,4 +318,7 @@ Ogni **progetto** fornisce, nel proprio repository: la configurazione
   progetto* (struttura, tool `postdeploy`/`testenv`, il contratto che devono
   rispettare).
 - **[CHANGELOG.md](CHANGELOG.md)** — storico delle versioni e note di migrazione.
+- **[AI-facing.md](AI-facing.md)** — istruzioni per **agenti AI** che devono
+  rendere un progetto conforme al contratto: struttura, config, tool, checklist
+  verificabile.
 - **`./deployer.sh --help`** — sempre allineato alla versione installata.
