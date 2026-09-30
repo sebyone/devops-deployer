@@ -3,7 +3,7 @@
 > **Sebyone S.r.l.** — <https://sebyone.it>
 > Parametric deploy tool per ambienti di test/stage/locale — bare-metal
 > (nginx/systemd) e Docker Compose
-> Version **2.5.0** · Author: Paolo Lo Giacco <p.logiacco@sebyone.it>
+> Version **3.0.1** · Author: Paolo Lo Giacco <p.logiacco@sebyone.it>
 > © 2026 Sebyone S.r.l. — proprietary, all rights reserved.
 
 Un solo script pubblica quanti progetti vuoi, in due modalità, sugli ambienti di
@@ -624,36 +624,44 @@ POST_INSTALL=(
 Un `db:` senza label appartiene al set **`default`**, quindi le config esistenti
 non vanno riscritte: continuano a funzionare esattamente come prima.
 
+> **Senza flag gira solo il set `default`.** I set con label sono **opt-in**: si
+> eseguono solo chiedendoli per nome. È il punto di dargli un nome — un seed o un
+> ricaricamento di fixtures non deve partire a ogni deploy solo perché è
+> dichiarato nella config.
+
 `--db:<label>` esegue **solo** i set indicati, ed è ripetibile:
 
 | Comando | Cosa esegue |
 |---|---|
-| `./deployer.sh p` | build + migrate + seed + fixtures (tutti) |
+| `./deployer.sh p` | build + migrate (**solo `default`**) |
 | `./deployer.sh p --no-db` | solo build |
 | `./deployer.sh p --db:seed` | build + seed |
 | `./deployer.sh p --db:seed --db:fixtures` | build + seed + fixtures |
 | `./deployer.sh p --db:default` | build + migrate |
+| `./deployer.sh p --db:default --db:seed --db:fixtures` | tutti |
 
 I comandi **senza** tag girano sempre, in ogni combinazione: la selezione
 riguarda solo i `db:`. Serve a rigirare un singolo passo — «ricarica le
-fixtures» — senza trascinarsi dietro le migrazioni.
+fixtures» — senza trascinarsi dietro le migrazioni, e a non farlo partire da
+solo quando non lo si è chiesto.
 
 `--list-db` mostra cosa dichiara una config, senza doverla aprire:
 
 ```
 $ ./deployer.sh progetto --list-db
 DB SETS of 'progetto' (bare, POST_INSTALL)
-  default
+  default   (runs without any --db: flag)
       $ php artisan migrate --force
-  seed
+  seed   (opt-in: --db:seed)
       $ php artisan db:seed
-  fixtures
+  fixtures   (opt-in: --db:fixtures)
       $ php artisan fixtures:load
 
-  Run them all       : ./deployer.sh progetto
-  Skip them all      : ./deployer.sh progetto --no-db
-  Run only one set   : ./deployer.sh progetto --db:default
-  Run several sets   : ./deployer.sh progetto --db:default --db:seed
+  Default set only   : ./deployer.sh progetto
+  Skip every set     : ./deployer.sh progetto --no-db
+  One set            : ./deployer.sh progetto --db:default
+  Several sets       : ./deployer.sh progetto --db:default --db:seed
+  Every set          : ./deployer.sh progetto --db:default --db:seed --db:fixtures
 ```
 
 Una label è fatta di lettere, cifre, `_` e `-`. Chiedere un set che la config

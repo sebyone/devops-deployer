@@ -1,6 +1,6 @@
 # AI-facing.md — istruzioni per agenti AI
 
-> **Sebyone S.r.l.** — `deployer.sh` v2.5.0 · © 2026 Sebyone S.r.l.
+> **Sebyone S.r.l.** — `deployer.sh` v3.0.1 · © 2026 Sebyone S.r.l.
 > Riferimento umano: [docs/DEPLOYER.md](docs/DEPLOYER.md) · installazione:
 > [INSTALL.md](INSTALL.md)
 
@@ -104,7 +104,7 @@ TARGET_GROUP="www-data"
 POST_INSTALL=(
   "npm ci && npm run build"
   "db: php artisan migrate --force"          # set "default"
-  "db:seed php artisan db:seed"              # set "seed"  -> --db:seed
+  "db:seed php artisan db:seed"              # set "seed": gira SOLO con --db:seed
   "php artisan config:cache"
 )
 
@@ -150,7 +150,8 @@ HTTP_CHECK=( "http://127.0.0.1:8080/up" )
 | Il comando… | Va in | Gira come | Quando |
 |---|---|---|---|
 | costruisce, migra, riavvia | `POST_INSTALL` / `POST_UP` | **root** / nel container | prima dei permessi |
-| tocca il database | idem, prefisso **`db:`** o **`db:<label>`** | idem | saltabile con `--no-db`, selezionabile con `--db:<label>` |
+| tocca il database, **a ogni deploy** | prefisso **`db:`** (set `default`) | idem | saltabile con `--no-db` |
+| tocca il database, **solo su richiesta** | prefisso **`db:<label>`** | idem | gira **solo** con `--db:<label>`: è opt-in |
 | verifica l'ambiente dell'app | `VERIFY` | **`TARGET_USER`** | dopo i permessi |
 | verifica il servizio HTTP | `HTTP_CHECK` | dall'**host** | per ultimo |
 | rimette in servizio il codice vecchio | `ROLLBACK_CMDS` | come sopra | solo dopo un rollback |
@@ -265,6 +266,8 @@ Prima di dichiarare il lavoro finito, verifica **ognuno** di questi punti:
 - [ ] `STACK` è uno dei sei valori ammessi (solo bare).
 - [ ] Ogni entry di `POST_INSTALL` / `POST_UP` / `VERIFY` inizia con un eseguibile su `PATH`.
 - [ ] Ogni comando che tocca il DB è prefissato `db:` (o `db:<label>`).
+- [ ] Ciò che deve girare **a ogni deploy** (es. `migrate`) è nel set `default`,
+      cioè `db:` senza label: i set con label sono opt-in e non partono da soli.
 - [ ] Nessun comando distruttivo (DROP + CREATE) nel flusso automatico.
 - [ ] I tool escono non-zero sui fallimenti e propagano l'exit code dei figli.
 - [ ] I tool usano percorsi relativi alla root del progetto.

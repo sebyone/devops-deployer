@@ -7,7 +7,7 @@ set -euo pipefail
 #  — bare-metal (nginx/systemd) and Docker Compose
 # -----------------------------------------------------------------------------
 #  File     : deployer.sh
-#  Version  : 2.5.0
+#  Version  : 3.0.1
 #  Author   : Paolo Lo Giacco <p.logiacco@sebyone.it>
 #  License  : proprietary — © 2026 Sebyone S.r.l. All rights reserved.
 # -----------------------------------------------------------------------------
@@ -43,7 +43,7 @@ set -euo pipefail
 #  it is hidden from a plain `ls` — use `ls -a`.)
 # =============================================================================
 
-DEPLOYER_VERSION="2.5.0"
+DEPLOYER_VERSION="3.0.1"
 
 # Canonical source of the tool: --update fetches this file and replaces itself.
 # The path carries the target platform (linux/debian): the tool is built and
@@ -97,10 +97,22 @@ cmd_strip() {
 }
 
 # One-line description of what --no-db / --db:<label> do to this run.
+# $@ = the entries being summarised, so the note stays silent when a config has
+# no db: command at all.
 db_selection_note() {
-  if [[ "$SKIP_DB" == "yes" ]]; then echo " — DB commands skipped (--no-db)"
-  elif [[ ${#DB_ONLY[@]} -gt 0 ]]; then echo " — only DB set(s): ${DB_ONLY[*]}"
-  fi
+  if [[ "$SKIP_DB" == "yes" ]]; then echo " — DB commands skipped (--no-db)"; return 0; fi
+  if [[ ${#DB_ONLY[@]} -gt 0 ]]; then echo " — only DB set(s): ${DB_ONLY[*]}"; return 0; fi
+  # Mention the opt-in rule only if a labelled set actually exists here.
+  local entry lbl
+  for entry in "$@"; do
+    [[ -z "$entry" ]] && continue
+    lbl="$(cmd_db_label "$entry")" || continue
+    if [[ "$lbl" != "default" ]]; then
+      echo " — DB set 'default' only (labelled sets are opt-in: --db:<label>)"
+      return 0
+    fi
+  done
+  return 0
 }
 
 # --list-db: which db: sets a project declares, and what is in them. Answers
@@ -333,7 +345,11 @@ list_db_sets() {
     # First time this label is seen: print it as a heading.
     if [[ ! " ${labels[*]:-} " == *" $lbl "* ]]; then
       labels+=("$lbl")
-      echo "  $lbl"
+      if [[ "$lbl" == "default" ]]; then
+        echo "  $lbl   (runs without any --db: flag)"
+      else
+        echo "  $lbl   (opt-in: --db:$lbl)"
+      fi
     fi
     echo "      \$ $(cmd_strip "$entry")"
   done
@@ -343,10 +359,15 @@ list_db_sets() {
     return 0
   fi
   echo
-  echo "  Run them all       : $0 $PROJECT"
-  echo "  Skip them all      : $0 $PROJECT --no-db"
-  echo "  Run only one set   : $0 $PROJECT --db:${labels[0]}"
-  [[ ${#labels[@]} -gt 1 ]] && echo "  Run several sets   : $0 $PROJECT --db:${labels[0]} --db:${labels[1]}"
+  echo "  Default set only   : $0 $PROJECT"
+  echo "  Skip every set     : $0 $PROJECT --no-db"
+  echo "  One set            : $0 $PROJECT --db:${labels[0]}"
+  if [[ ${#labels[@]} -gt 1 ]]; then
+    local all=""
+    for lbl in "${labels[@]}"; do all="$all --db:$lbl"; done
+    echo "  Several sets       : $0 $PROJECT --db:${labels[0]} --db:${labels[1]}"
+    echo "  Every set          : $0 $PROJECT$all"
+  fi
   return 0
 }
 
@@ -374,6 +395,7 @@ warn_unknown_db_sets() {
 # Why a db: entry was skipped, for the log line.
 db_skip_reason() {
   if [[ "$SKIP_DB" == "yes" ]]; then echo "--no-db"
+  elif [[ ${#DB_ONLY[@]} -eq 0 ]]; then echo "db set '$1' is opt-in: pass --db:$1"
   else echo "db set '$1' not selected"
   fi
 }
@@ -386,7 +408,14 @@ db_skip_reason() {
 #                           does not drag the migrations along with it
 cmd_db_selected() {   # $1 = label of the entry
   [[ "$SKIP_DB" == "yes" ]] && return 1
-  [[ ${#DB_ONLY[@]} -eq 0 ]] && return 0
+  # No --db: flag -> only the "default" set. The labelled sets are opt-in: a
+  # seed or a fixtures reload must not fire on every deploy just because it is
+  # declared in the config. Asking for them by name is the whole point of
+  # giving them a name.
+  if [[ ${#DB_ONLY[@]} -eq 0 ]]; then
+    [[ "$1" == "default" ]] && return 0
+    return 1
+  fi
   local want
   for want in "${DB_ONLY[@]}"; do
     [[ "$want" == "$1" ]] && return 0
@@ -475,7 +504,10 @@ OPTIONS
                     entry belongs to a set: "db: ..." is the set 'default',
                     "db:seed ..." is the set 'seed'. Repeat the flag for more
                     than one (--db:seed --db:fixtures). Untagged commands always
-                    run. With no --db: flag every set runs, as before.
+                    run.
+                    With NO --db: flag only the 'default' set runs: the labelled
+                    sets are opt-in, so a seed or a fixtures reload does not fire
+                    on every deploy just because it is declared.
                     See --list-db for what a config declares.
     --no-git        deploy the code already on disk, without fetching.
     --rollback      redeploy the commit of the previous successful deploy. It is
@@ -1483,7 +1515,7 @@ deploy_bare() {
   log "Config : $CONF_FILE${CONF_REVISION:+  (rev. $CONF_REVISION)}"
   log "Target : $TARGET_PATH  (branch: $BRANCH, owner: $TARGET_USER:$TARGET_GROUP)"
   log "Writable dirs: ${WRITABLE_DIRS:-<none>}"
-  log "Post-install: ${#POST_INSTALL[@]} command(s)$(db_selection_note)"
+  log "Post-install: ${#POST_INSTALL[@]} command(s)$(db_selection_note "${POST_INSTALL[@]:-}")"
   log "Verify: ${#VERIFY[@]} command(s) (as $TARGET_USER)"
   log "Rollback on failure: $ROLLBACK"
 
@@ -1896,7 +1928,7 @@ deploy_docker() {
   log "Compose file: $COMPOSE_FILE_ABS"
   log "Service     : $SERVICE   (env: $ENV_FILE_ABS)"
   log "Build       : $DO_BUILD   Git pull: $DO_GIT_PULL"
-  log "POST_UP     : ${#POST_UP[@]} command(s)$(db_selection_note)"
+  log "POST_UP     : ${#POST_UP[@]} command(s)$(db_selection_note "${POST_UP[@]:-}")"
   log "Healthcheck : ${#HEALTHCHECK[@]} in-container, ${#HTTP_CHECK[@]} HTTP"
   log "Rollback on failure: $ROLLBACK"
 

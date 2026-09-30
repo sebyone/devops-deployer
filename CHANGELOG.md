@@ -15,6 +15,54 @@ sotto [Storico 1.x](#storico-1x--bare-deploysh).
 
 ## Versioni
 
+- **3.0.1** — avanzamento di versione senza modifiche funzionali: lo strumento si
+  comporta esattamente come la 3.0.0. Nessuna azione richiesta sui server, oltre
+  al consueto `./deployer.sh --update`.
+
+- **3.0.0** — **i set `db:` con label diventano opt-in.** Modifica di
+  comportamento: da qui un deploy senza flag esegue **solo il set `default`**.
+
+  > **⚠️ Cosa cambia.** Fino alla 2.x un deploy senza `--db:` eseguiva **tutti**
+  > i set dichiarati. Ora i set con label girano solo se richiesti per nome.
+  >
+  > **Interessa solo le config che usano le label** (`db:seed …`,
+  > `db:fixtures …`), introdotte nella 2.3.0. Le config con i soli `db:` senza
+  > label — cioè tutte quelle precedenti alla 2.3.0 — **non cambiano
+  > comportamento**: quei comandi sono il set `default`, che continua a girare.
+  >
+  > Se un set con label deve girare a ogni deploy, hai due strade:
+  >
+  > ```bash
+  > # 1. togligli la label: entra nel set "default"
+  > "db: php artisan db:seed"
+  >
+  > # 2. oppure chiedilo esplicitamente a ogni invocazione
+  > ./deployer.sh progetto --db:default --db:seed
+  > ```
+  >
+  > `./deployer.sh <progetto> --list-db` dice quali set esistono e quale gira
+  > senza flag.
+
+  **Perché.** Dare un nome a un set serve a poterlo chiedere; se poi parte
+  comunque, il nome non serve a niente. Un seed o un ricaricamento di fixtures
+  che riparte a ogni pubblicazione è esattamente il tipo di effetto collaterale
+  che il tag `db:` esiste per controllare.
+
+  Il log lo dice a ogni deploy — il riepilogo segnala «DB set 'default' only
+  (labelled sets are opt-in)», e ogni comando saltato indica la flag che lo
+  eseguirebbe:
+
+  ```
+  Post-install: 4 command(s) — DB set 'default' only (labelled sets are opt-in: --db:<label>)
+    $ npm ci && npm run build
+    $ php artisan migrate --force
+    (skip, db set 'seed' is opt-in: pass --db:seed) php artisan db:seed
+  ```
+
+  `--list-db` marca ogni set con il suo stato — `(runs without any --db: flag)`
+  oppure `(opt-in: --db:<label>)` — e stampa il comando pronto per eseguirli
+  tutti.
+
 - **2.5.0** — nuovi `--new` e `--import`: creare una configurazione e portarla in
   uso dal progetto.
 

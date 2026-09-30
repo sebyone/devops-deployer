@@ -82,6 +82,9 @@ Punti da conoscere prima di toccare qualcosa:
   `cmd_db_selected` decide se eseguire in base a `--no-db` e `DB_ONLY`
   (`--db:<label>`). Il tag vale **solo in testa** all'entry: `php artisan
   db:seed` è un comando, non un tag. `--list-db` elenca i set dichiarati.
+  **Senza flag gira solo il set `default`**: i set con label sono opt-in (3.0.0).
+  Non reintrodurre l'esecuzione automatica di tutti i set — un seed che riparte a
+  ogni deploy è ciò che il tag esiste per evitare.
 - **Stack (solo bare).** [`apply_stack_defaults`](linux/debian/deployer.sh#L422) riempie **solo
   i valori vuoti**: ciò che la config imposta vince sempre. Per aggiungere uno
   stack basta un `case` qui — e aggiornare l'elenco nel messaggio d'errore, in

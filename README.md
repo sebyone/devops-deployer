@@ -1,7 +1,7 @@
 # devops-deployer
 
 > **Sebyone S.r.l.** — <https://sebyone.it> · proprietary, © 2026 Sebyone S.r.l.
-> Version **2.5.0** · Author: Paolo Lo Giacco <p.logiacco@sebyone.it>
+> Version **3.0.1** · Author: Paolo Lo Giacco <p.logiacco@sebyone.it>
 
 Strumento di deploy parametrico per gli ambienti di **test, stage e locale**: un
 solo script bash pubblica molti progetti, prendendo il codice dalla loro
@@ -93,10 +93,14 @@ in **set** distinti, eseguibili singolarmente:
 
 ```bash
 ./deployer.sh progetto --list-db          # quali set dichiara la config
+sudo ./deployer.sh progetto               # solo il set "default"
 sudo ./deployer.sh progetto --no-db       # nessun set: solo codice e asset
 sudo ./deployer.sh progetto --db:seed     # solo il set "seed"
 sudo ./deployer.sh progetto --db:seed --db:fixtures   # due set
 ```
+
+> I set con label sono **opt-in**: senza `--db:` gira solo `default`. Un seed non
+> parte a ogni deploy solo perché è dichiarato.
 
 Se il progetto versiona la propria config (in `tools/devops/.deps/`), allineala
 a quella in uso senza perdere i valori di questa macchina:
@@ -161,7 +165,7 @@ CONF_REVISION="3"              # revisione di questo file
 | `--init` | entrambe | Clona e si ferma, prima che qualcosa venga eseguito. Idempotente. |
 | `--bare` / `--docker` | entrambe | Forza `.dep` / `.ddep`: serve se esistono **entrambi** per lo stesso nome |
 | `--no-db` | entrambe | Solo codice: salta i comandi marcati `db:` (migrazioni, seed) |
-| `--db:<label>` | entrambe | Esegue **solo** i set `db:` indicati; ripetibile (`--db:seed --db:fixtures`) |
+| `--db:<label>` | entrambe | Esegue **solo** i set `db:` indicati; ripetibile. **Senza questa flag gira solo il set `default`**: i set con label sono opt-in |
 | `--list-db` | entrambe | Elenca i set `db:` dichiarati dalla config |
 | `--no-git` | entrambe | Pubblica il codice già su disco, senza fetch |
 | `--no-rollback` | entrambe | In caso di errore lascia l'albero alla versione fallita |
