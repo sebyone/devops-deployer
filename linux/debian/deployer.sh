@@ -7,7 +7,7 @@ set -euo pipefail
 #  — bare-metal (nginx/systemd) and Docker Compose
 # -----------------------------------------------------------------------------
 #  File     : deployer.sh
-#  Version  : 3.0.1
+#  Version  : 3.1.1
 #  Author   : Paolo Lo Giacco <p.logiacco@sebyone.it>
 #  License  : proprietary — © 2026 Sebyone S.r.l. All rights reserved.
 # -----------------------------------------------------------------------------
@@ -43,7 +43,7 @@ set -euo pipefail
 #  it is hidden from a plain `ls` — use `ls -a`.)
 # =============================================================================
 
-DEPLOYER_VERSION="3.0.1"
+DEPLOYER_VERSION="3.1.1"
 
 # Canonical source of the tool: --update fetches this file and replaces itself.
 # The path carries the target platform (linux/debian): the tool is built and
@@ -532,6 +532,48 @@ DEPLOY STEPS
   previously live commit is restored and put back in service. Migrations are NOT
   undone — declare that in ROLLBACK_CMDS if the project needs it.
 
+STACKS (bare mode only — set STACK in the .dep)
+  A stack is a PROFILE: it fills in the step toggles and the writable dirs for a
+  class of project. Anything the config sets explicitly always wins, so a stack
+  is a starting point, never a constraint. Docker mode ignores STACK entirely.
+
+    STACK               composer  nginx  writable dirs (default)
+    php-laravel         yes       yes    storage bootstrap/cache
+    php-nginx           yes       yes    storage vendor
+    static-nginx        no        yes    (none)
+    node-spring-nginx   no        yes    (none)
+    python-nginx        no        yes    (none)
+    none                no        no     (none)
+
+  php-laravel   Laravel on nginx + PHP-FPM. Creates storage/framework/{cache,
+                sessions,views}, storage/logs and bootstrap/cache before the
+                post-install: they are git-ignored, so a fresh clone lacks them
+                and the first 'artisan' fails without them. vendor/ is populated
+                by composer as root and only read at runtime, so it is
+                deliberately NOT writable.
+    php-nginx   Generic PHP on nginx + PHP-FPM. Writable: storage and vendor.
+ static-nginx   Static site: no composer, no build. nginx is reloaded, nothing
+                else runs.
+node-spring-nginx
+                SvelteKit (adapter-node) + Spring Boot behind an nginx reverse
+                proxy. No composer: build (npm/maven) and 'systemctl restart'
+                live in POST_INSTALL; nginx only proxies. Artifacts are read by
+                the systemd unit's user, so no writable repo dir by default.
+ python-nginx   Python service (FastAPI/uvicorn, Flask) with its own systemd
+                unit behind nginx. No composer: virtualenv, unit and restart go
+                in POST_INSTALL. No writable dir ON PURPOSE — the deploy does
+                'git reset --hard', so state kept inside the tree is reverted at
+                every publish (and a TRACKED file is actively overwritten with
+                the committed copy). Keep SQLite, uploads and caches OUTSIDE the
+                tree and symlink them in.
+         none   No assumptions: every step comes from the config. Use it when no
+                profile fits — permissions still run, nginx does not.
+
+  Override any default per project: DO_COMPOSER, DO_PERMISSIONS, DO_NGINX,
+  DO_EMAIL, WRITABLE_DIRS (replaces the stack's list), WRITABLE_DIRS_EXTRA
+  (adds to it), RUNTIME_DIRS. Prerequisites for each stack (packages, nginx
+  vhost, systemd units) are in docs/DEPLOYER.md.
+
 CONFIGURATION
   Start one with '--new': it asks for name, mode, repository, branch, SSH key,
   target path, stack and owner, then writes a commented skeleton (mode 600). It
@@ -719,11 +761,20 @@ self_update() {
 
   log "Current version: $DEPLOYER_VERSION"
   log "Fetching: $DEPLOYER_UPDATE_URL"
+  # raw.githubusercontent.com serves through a CDN with 'Cache-Control:
+  # max-age=300': for up to five minutes after a push an edge node can still
+  # hand back the PREVIOUS file. The update then reads the old version, decides
+  # it is already current and does nothing — which looks like a broken --update
+  # but is a stale cache. Ask for a fresh copy explicitly, and add a
+  # cache-buster to the URL for edges that ignore the header.
+  local fetch_url="$DEPLOYER_UPDATE_URL" sep="?"
+  [[ "$fetch_url" == *"?"* ]] && sep="&"
+  fetch_url="${fetch_url}${sep}_cb=$(date +%s)"
   if command -v curl >/dev/null 2>&1; then
-    curl -fsSL -o "$tmp" "$DEPLOYER_UPDATE_URL" \
+    curl -fsSL -H 'Cache-Control: no-cache' -H 'Pragma: no-cache' -o "$tmp" "$fetch_url" \
       || die "download failed. Fix: check network/DNS, or that the repository is reachable (it is private — see README)."
   elif command -v wget >/dev/null 2>&1; then
-    wget -qO "$tmp" "$DEPLOYER_UPDATE_URL" \
+    wget -q --no-cache --header='Cache-Control: no-cache' -O "$tmp" "$fetch_url" \
       || die "download failed. Fix: check network/DNS, or that the repository is reachable (it is private — see README)."
   else
     die "neither curl nor wget found — install one, or update manually (see README)."

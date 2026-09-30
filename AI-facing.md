@@ -1,6 +1,6 @@
 # AI-facing.md — istruzioni per agenti AI
 
-> **Sebyone S.r.l.** — `deployer.sh` v3.0.1 · © 2026 Sebyone S.r.l.
+> **Sebyone S.r.l.** — `deployer.sh` v3.1.1 · © 2026 Sebyone S.r.l.
 > Riferimento umano: [docs/DEPLOYER.md](docs/DEPLOYER.md) · installazione:
 > [INSTALL.md](INSTALL.md)
 
@@ -34,11 +34,31 @@ Rispondi a queste domande **leggendo il progetto**, non per assunzione:
 | Ha uno schema DB? | `database/`, `migrations/`, `*.sql` | Serve un set `db:` e idempotenza |
 | Cosa scrive a runtime? | Log, cache, upload, SQLite | `RUNTIME_DIRS` / `WRITABLE_DIRS`, o stato **fuori** dall'albero |
 
-`STACK` ammette solo questi valori — un valore non previsto è un errore fatale:
+`STACK` (solo modalità bare) ammette **solo** questi valori — un valore non
+previsto è un errore fatale, non un default silenzioso:
 
-```
-php-laravel   php-nginx   static-nginx   node-spring-nginx   python-nginx   none
-```
+| Se il progetto è… | usa | composer | nginx | scrivibili di default |
+|---|---|:--:|:--:|---|
+| Laravel su nginx + PHP-FPM | `php-laravel` | sì | sì | `storage bootstrap/cache` |
+| PHP generico su nginx + PHP-FPM | `php-nginx` | sì | sì | `storage vendor` |
+| sito statico | `static-nginx` | no | sì | *(nessuna)* |
+| SvelteKit + Spring Boot dietro reverse proxy | `node-spring-nginx` | no | sì | *(nessuna)* |
+| servizio Python (FastAPI, Flask) + systemd | `python-nginx` | no | sì | *(nessuna)* |
+| nessuna delle precedenti | `none` | no | **no** | *(nessuna)* |
+
+Come riconoscerli leggendo il repository:
+
+- `composer.json` **e** `artisan` → `php-laravel`
+- `composer.json` senza `artisan` → `php-nginx`
+- solo HTML/CSS/JS già buildati, nessun runtime → `static-nginx`
+- `package.json` con `@sveltejs/adapter-node` **e** `pom.xml` → `node-spring-nginx`
+- `requirements.txt` / `pyproject.toml` con un server ASGI/WSGI → `python-nginx`
+- combinazioni che non rientrano → `none`, e dichiara **tutto** nella config
+
+Due trappole, se scegli `python-nginx` o `none`: nessuna cartella del repo è
+scrivibile per default, e il deploy fa `git reset --hard`. Lo stato che il
+servizio scrive dentro l'albero viene riportato indietro a ogni pubblicazione —
+vedi [§5](#5-idempotenza-il-deploy-rigira-ogni-volta).
 
 ---
 

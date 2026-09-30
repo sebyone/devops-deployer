@@ -3,7 +3,7 @@
 > **Sebyone S.r.l.** — <https://sebyone.it>
 > Parametric deploy tool per ambienti di test/stage/locale — bare-metal
 > (nginx/systemd) e Docker Compose
-> Version **3.0.1** · Author: Paolo Lo Giacco <p.logiacco@sebyone.it>
+> Version **3.1.1** · Author: Paolo Lo Giacco <p.logiacco@sebyone.it>
 > © 2026 Sebyone S.r.l. — proprietary, all rights reserved.
 
 Un solo script pubblica quanti progetti vuoi, in due modalità, sugli ambienti di
@@ -717,19 +717,72 @@ e file `640`. Impostare `WRITABLE_DIRS` **sostituisce** il default dello stack;
 
 ## `STACK` — profili di deploy (modalità bare)
 
-`STACK` scegle la classe di progetto e i suoi passi + cartelle scrivibili di
-default; i toggle `DO_*` lo sovrascrivono per-progetto.
+Uno stack è un **profilo**: riempie i toggle dei passi e le cartelle scrivibili
+per una classe di progetto. Ciò che la config imposta esplicitamente **vince
+sempre**, quindi è un punto di partenza, mai un vincolo. Vale **solo in modalità
+bare**: un `.ddep` ignora `STACK`.
+
+### Quale scegliere
+
+| Il progetto è… | STACK |
+|---|---|
+| un'app **Laravel** servita da nginx + PHP-FPM | `php-laravel` |
+| PHP **generico** (no Laravel) su nginx + PHP-FPM | `php-nginx` |
+| un sito **statico** (HTML/CSS/JS già pronti) | `static-nginx` |
+| **SvelteKit + Spring Boot** (o altri jar) dietro reverse proxy | `node-spring-nginx` |
+| un servizio **Python** (FastAPI, Flask) con unit systemd | `python-nginx` |
+| nessuna delle precedenti | `none` |
+
+### Cosa fa ciascuno
 
 | STACK | composer | permessi | nginx | `WRITABLE_DIRS` di default |
 |---|:--:|:--:|:--:|---|
-| `php-nginx` | yes | yes | yes | `storage vendor` |
-| `php-laravel` | yes | yes | yes | `storage bootstrap/cache` |
-| `static-nginx` | no | yes | yes | *(nessuna)* |
-| `node-spring-nginx` | no | yes | yes | *(nessuna)* |
-| `python-nginx` | no | yes | yes | *(nessuna)* |
-| `none` | no | yes | no | *(nessuna)* |
+| `php-laravel` | sì | sì | sì | `storage bootstrap/cache` |
+| `php-nginx` | sì | sì | sì | `storage vendor` |
+| `static-nginx` | no | sì | sì | *(nessuna)* |
+| `node-spring-nginx` | no | sì | sì | *(nessuna)* |
+| `python-nginx` | no | sì | sì | *(nessuna)* |
+| `none` | no | sì | **no** | *(nessuna)* |
 
-Aggiungere uno stack è un ramo `case` in `apply_stack_defaults()` — nient'altro
+- **`php-laravel`** — crea prima del post-install `storage/framework/{cache,
+  sessions,views}`, `storage/logs` e `bootstrap/cache`: sono git-ignored, quindi
+  un clone fresco non le ha e il primo `php artisan` fallirebbe («Please provide
+  a valid cache path»). `vendor/` è popolata da composer come root e solo letta a
+  runtime, perciò è deliberatamente **non** scrivibile.
+- **`php-nginx`** — PHP generico. Scrivibili `storage` e `vendor`; `RUNTIME_DIRS`
+  copre `storage`, `storage/sessions`, `storage/packages`.
+- **`static-nginx`** — nessun composer, nessuna build: si pubblica il contenuto e
+  si ricarica nginx.
+- **`node-spring-nginx`** — niente composer: build (`npm`/`mvn`) e
+  `systemctl restart` stanno in `POST_INSTALL`, nginx fa solo reverse proxy. Gli
+  artefatti sono letti dall'utente delle unit systemd, quindi per default nessuna
+  cartella del repo è scrivibile.
+- **`python-nginx`** — niente composer: virtualenv, unit e riavvio in
+  `POST_INSTALL`. **Nessuna cartella scrivibile per scelta**: il deploy fa
+  `git reset --hard`, quindi lo stato tenuto dentro l'albero viene riportato
+  indietro a ogni pubblicazione — e un file **tracciato** viene attivamente
+  sovrascritto con la copia committata. Tieni SQLite, upload e cache **fuori**
+  dall'albero e collegali con un symlink.
+- **`none`** — nessuna assunzione: tutti i passi vengono dalla config. I permessi
+  girano comunque, nginx **no**.
+
+### Sovrascrivere i default
+
+Ogni valore dello stack si sovrascrive nella config:
+
+```bash
+STACK="php-nginx"
+DO_COMPOSER="no"                  # questo progetto non usa composer
+WRITABLE_DIRS_EXTRA="public/media" # aggiunge al default dello stack
+# WRITABLE_DIRS="..."             # SOSTITUISCE il default dello stack
+```
+
+`DO_COMPOSER`, `DO_PERMISSIONS`, `DO_NGINX`, `DO_EMAIL` accettano `yes`/`no`;
+`WRITABLE_DIRS` sostituisce l'elenco dello stack, `WRITABLE_DIRS_EXTRA` lo
+estende, `RUNTIME_DIRS` sostituisce le cartelle create prima del post-install.
+
+Uno `STACK` non previsto è un **errore fatale**, non un default silenzioso.
+Aggiungerne uno è un ramo `case` in `apply_stack_defaults()` — nient'altro
 cambia.
 
 ### Prerequisiti `php-nginx` / `php-laravel`: PHP & Composer (Debian)

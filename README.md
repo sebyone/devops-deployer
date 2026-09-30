@@ -1,7 +1,7 @@
 # devops-deployer
 
 > **Sebyone S.r.l.** — <https://sebyone.it> · proprietary, © 2026 Sebyone S.r.l.
-> Version **3.0.1** · Author: Paolo Lo Giacco <p.logiacco@sebyone.it>
+> Version **3.1.1** · Author: Paolo Lo Giacco <p.logiacco@sebyone.it>
 
 Strumento di deploy parametrico per gli ambienti di **test, stage e locale**: un
 solo script bash pubblica molti progetti, prendendo il codice dalla loro
@@ -72,6 +72,22 @@ sudo chmod 600 progetto.dep           # è codice privilegiato: eseguito come ro
 
 Campi minimi — **bare**: `REPO_SSH_URL`, `TARGET_PATH`, `STACK`. **docker**:
 `PROJECT_ROOT` (assoluto), `SERVICE`, un `COMPOSE_FILE` esistente.
+
+In modalità bare `STACK` sceglie il **profilo** del progetto: riempie i passi e
+le cartelle scrivibili di default, che la config può sempre sovrascrivere.
+
+| Il progetto è… | STACK | composer | nginx | scrivibili |
+|---|---|:--:|:--:|---|
+| app **Laravel** su nginx + PHP-FPM | `php-laravel` | sì | sì | `storage bootstrap/cache` |
+| PHP **generico** su nginx + PHP-FPM | `php-nginx` | sì | sì | `storage vendor` |
+| sito **statico** | `static-nginx` | no | sì | *(nessuna)* |
+| **SvelteKit + Spring Boot** dietro proxy | `node-spring-nginx` | no | sì | *(nessuna)* |
+| servizio **Python** con unit systemd | `python-nginx` | no | sì | *(nessuna)* |
+| nessuna delle precedenti | `none` | no | **no** | *(nessuna)* |
+
+Uno `STACK` non previsto è un errore fatale, non un default silenzioso. Dettagli
+di ogni profilo, prerequisiti e come sovrascrivere i default: [Parte I della
+guida](docs/DEPLOYER.md#stack--profili-di-deploy-modalità-bare).
 
 > `.deps` inizia con un punto: `ls` non la mostra, serve `ls -a`.
 

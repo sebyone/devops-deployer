@@ -15,6 +15,66 @@ sotto [Storico 1.x](#storico-1x--bare-deploysh).
 
 ## Versioni
 
+- **3.1.1** — avanzamento di versione senza modifiche funzionali: lo strumento si
+  comporta esattamente come la 3.1.0. Nessuna azione richiesta sui server, oltre
+  al consueto `./deployer.sh --update`.
+
+- **3.1.0** — documentazione degli `STACK`: prima non bastava a sceglierne uno.
+
+  Gli stack erano elencati per nome ma quasi mai spiegati: `--help` non li
+  elencava affatto (li si scopriva sbagliando un valore), il README non li
+  nominava, e la guida aveva la tabella dei default ma non diceva **quando usare
+  quale**.
+
+  **`--help` guadagna una sezione `STACKS`** con la tabella dei default
+  (composer, nginx, cartelle scrivibili) e una descrizione per ciascuno: cosa
+  assume, cosa crea prima del post-install e perché. Include i due punti che
+  costano di più se ignorati — `vendor/` non scrivibile in `php-laravel`, e
+  nessuna cartella scrivibile in `python-nginx` perché il `git reset --hard`
+  riporterebbe indietro lo stato tenuto nell'albero.
+
+  **La guida** aggiunge «Quale scegliere» (tabella tipo-di-progetto → stack),
+  «Cosa fa ciascuno» e «Sovrascrivere i default», chiarendo che uno stack è un
+  punto di partenza e non un vincolo, e che vale **solo in modalità bare**.
+
+  **Il README** guadagna la tabella di scelta, che prima mancava del tutto.
+  **`AI-facing.md`** aggiunge i criteri per riconoscere lo stack leggendo il
+  repository (`composer.json` + `artisan` → `php-laravel`, e così via), che è
+  esattamente la deduzione richiesta a un agente nella sezione 1.
+
+  Nessuna modifica al comportamento: i valori documentati sono stati verificati
+  eseguendo un deploy `--dry-run` per ognuno dei sei stack e confrontando passi
+  e `WRITABLE_DIRS` effettivi con le tabelle.
+
+- **3.0.2** — **fix: `--update` poteva non aggiornare per via della cache CDN.**
+
+  `raw.githubusercontent.com` serve i file attraverso una CDN con
+  `Cache-Control: max-age=300`. Per un massimo di cinque minuti dopo un push, un
+  nodo edge può restituire ancora il file **precedente**. `--update` leggeva
+  quindi la versione vecchia, concludeva di essere già aggiornato e non faceva
+  nulla — con un messaggio che sembrava corretto:
+
+  ```
+  Current version: 2.5.0
+  Fetching: https://raw.githubusercontent.com/.../linux/debian/deployer.sh
+  Already at the latest version (2.5.0) — nothing to do.
+  ```
+
+  Il download ora chiede esplicitamente una copia fresca (`Cache-Control:
+  no-cache`, `Pragma: no-cache`) e aggiunge un parametro `_cb=<timestamp>`
+  all'URL, che bypassa anche gli edge che ignorano l'header.
+
+  Nessuna modifica al resto del comportamento. **Le copie installate fino alla
+  3.0.1 hanno ancora il download senza cache-busting**: se una di esse dice «già
+  aggiornato» pur non essendolo, riprova dopo qualche minuto oppure allinea a
+  mano una volta sola —
+
+  ```bash
+  cd /opt/deployer
+  sudo wget --no-cache -O deployer.sh     https://raw.githubusercontent.com/sebyone/devops-deployer/main/linux/debian/deployer.sh
+  sudo chmod +x deployer.sh && ./deployer.sh --version
+  ```
+
 - **3.0.1** — avanzamento di versione senza modifiche funzionali: lo strumento si
   comporta esattamente come la 3.0.0. Nessuna azione richiesta sui server, oltre
   al consueto `./deployer.sh --update`.

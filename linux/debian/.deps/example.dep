@@ -37,7 +37,10 @@
 #   static-nginx       sito statico              (nessun composer)
 #   node-spring-nginx  SvelteKit + Spring Boot   (build/servizi in POST_INSTALL)
 #   python-nginx       servizio Python + systemd (stato FUORI dall'albero)
-#   none               nessuna assunzione: tutto dal .dep
+#   none               nessuna assunzione: tutto dal .dep (nginx NON ricaricato)
+# Un valore non previsto è un errore fatale. Ogni default dello stack si
+# sovrascrive qui sotto (DO_*, WRITABLE_DIRS, RUNTIME_DIRS): lo stack è un punto
+# di partenza, non un vincolo. Dettagli: "./deployer.sh --help", sezione STACKS.
 STACK="php-laravel"
 
 # --- Repository --------------------------------------------------------------

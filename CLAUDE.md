@@ -124,6 +124,10 @@ Punti da conoscere prima di toccare qualcosa:
   codice root di progetti che non si stanno pubblicando. Se aggiungi una
   funzionalità che rompe le config vecchie, alza `DEPLOYER_VERSION` e documenta
   quale `MIN_DEPLOYER_VERSION` serve.
+- **`--update` scarica con cache-busting.** `raw.githubusercontent.com` ha una
+  cache CDN di 5 minuti: senza `Cache-Control: no-cache` e il parametro `_cb=`
+  un edge può servire il file precedente, e l'update conclude «già aggiornato»
+  senza fare nulla. Non togliere quei due accorgimenti da `self_update`.
 - **`--update` si autosostituisce** e per questo valida prima di scrivere:
   non-vuoto, shebang bash, `bash -n`, versione dichiarata, backup `.bak`. Se
   cambi il formato di `--version`, controlla l'estrazione in
