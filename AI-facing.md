@@ -1,6 +1,6 @@
 # AI-facing.md — istruzioni per agenti AI
 
-> **Sebyone S.r.l.** — `deployer.sh` v3.1.1 · © 2026 Sebyone S.r.l.
+> **Sebyone S.r.l.** — `deployer.sh` v3.2.1 · © 2026 Sebyone S.r.l.
 > Riferimento umano: [docs/DEPLOYER.md](docs/DEPLOYER.md) · installazione:
 > [INSTALL.md](INSTALL.md)
 
@@ -43,8 +43,14 @@ previsto è un errore fatale, non un default silenzioso:
 | PHP generico su nginx + PHP-FPM | `php-nginx` | sì | sì | `storage vendor` |
 | sito statico | `static-nginx` | no | sì | *(nessuna)* |
 | SvelteKit + Spring Boot dietro reverse proxy | `node-spring-nginx` | no | sì | *(nessuna)* |
-| servizio Python (FastAPI, Flask) + systemd | `python-nginx` | no | sì | *(nessuna)* |
+| servizio Python (FastAPI, Flask) + systemd | `python-nginx` | no¹ | sì | *(nessuna)* |
 | nessuna delle precedenti | `none` | no | **no** | *(nessuna)* |
+
+¹ `python-nginx` non usa composer ma accende **`DO_VENV`**: il deploy crea il
+virtualenv (`VENV_PATH`, default `.venv`) e installa `VENV_REQUIREMENTS`
+(default `requirements.txt`). **Non** mettere la creazione del venv in
+`POST_INSTALL`: lo fa già il deploy. Richiama l'interprete per percorso
+(`.venv/bin/python …`), anche nella unit systemd.
 
 Come riconoscerli leggendo il repository:
 

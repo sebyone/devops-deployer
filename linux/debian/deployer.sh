@@ -7,7 +7,7 @@ set -euo pipefail
 #  — bare-metal (nginx/systemd) and Docker Compose
 # -----------------------------------------------------------------------------
 #  File     : deployer.sh
-#  Version  : 3.1.1
+#  Version  : 3.2.1
 #  Author   : Paolo Lo Giacco <p.logiacco@sebyone.it>
 #  License  : proprietary — © 2026 Sebyone S.r.l. All rights reserved.
 # -----------------------------------------------------------------------------
@@ -43,7 +43,7 @@ set -euo pipefail
 #  it is hidden from a plain `ls` — use `ls -a`.)
 # =============================================================================
 
-DEPLOYER_VERSION="3.1.1"
+DEPLOYER_VERSION="3.2.1"
 
 # Canonical source of the tool: --update fetches this file and replaces itself.
 # The path carries the target platform (linux/debian): the tool is built and
@@ -537,13 +537,13 @@ STACKS (bare mode only — set STACK in the .dep)
   class of project. Anything the config sets explicitly always wins, so a stack
   is a starting point, never a constraint. Docker mode ignores STACK entirely.
 
-    STACK               composer  nginx  writable dirs (default)
-    php-laravel         yes       yes    storage bootstrap/cache
-    php-nginx           yes       yes    storage vendor
-    static-nginx        no        yes    (none)
-    node-spring-nginx   no        yes    (none)
-    python-nginx        no        yes    (none)
-    none                no        no     (none)
+    STACK               composer  venv  nginx  writable dirs (default)
+    php-laravel         yes       no    yes    storage bootstrap/cache
+    php-nginx           yes       no    yes    storage vendor
+    static-nginx        no        no    yes    (none)
+    node-spring-nginx   no        no    yes    (none)
+    python-nginx        no        YES   yes    (none)
+    none                no        no    no     (none)
 
   php-laravel   Laravel on nginx + PHP-FPM. Creates storage/framework/{cache,
                 sessions,views}, storage/logs and bootstrap/cache before the
@@ -560,8 +560,10 @@ node-spring-nginx
                 live in POST_INSTALL; nginx only proxies. Artifacts are read by
                 the systemd unit's user, so no writable repo dir by default.
  python-nginx   Python service (FastAPI/uvicorn, Flask) with its own systemd
-                unit behind nginx. No composer: virtualenv, unit and restart go
-                in POST_INSTALL. No writable dir ON PURPOSE — the deploy does
+                unit behind nginx. No composer, but DO_VENV is ON: the deploy
+                creates the virtualenv and installs the requirements into it —
+                see VIRTUALENV below. The unit and the restart still go in
+                POST_INSTALL. No writable dir ON PURPOSE — the deploy does
                 'git reset --hard', so state kept inside the tree is reverted at
                 every publish (and a TRACKED file is actively overwritten with
                 the committed copy). Keep SQLite, uploads and caches OUTSIDE the
@@ -569,10 +571,30 @@ node-spring-nginx
          none   No assumptions: every step comes from the config. Use it when no
                 profile fits — permissions still run, nginx does not.
 
-  Override any default per project: DO_COMPOSER, DO_PERMISSIONS, DO_NGINX,
-  DO_EMAIL, WRITABLE_DIRS (replaces the stack's list), WRITABLE_DIRS_EXTRA
-  (adds to it), RUNTIME_DIRS. Prerequisites for each stack (packages, nginx
-  vhost, systemd units) are in docs/DEPLOYER.md.
+  Override any default per project: DO_COMPOSER, DO_VENV, DO_PERMISSIONS,
+  DO_NGINX, DO_EMAIL, WRITABLE_DIRS (replaces the stack's list),
+  WRITABLE_DIRS_EXTRA (adds to it), RUNTIME_DIRS. Prerequisites for each stack
+  (packages, nginx vhost, systemd units) are in docs/DEPLOYER.md.
+
+VIRTUALENV (DO_VENV="yes" — on by default only for python-nginx)
+  Creates the venv if missing, then installs the requirements into it. A
+  redeploy reuses the existing venv and only reinstalls the requirements.
+
+    VENV_PATH          .venv          relative to TARGET_PATH, or absolute
+    VENV_PYTHON        python3        interpreter used to CREATE the venv
+    VENV_REQUIREMENTS  requirements.txt  relative to TARGET_PATH, or absolute
+    VENV_PIP_FLAGS     --upgrade --disable-pip-version-check
+
+  Needs python3-venv on the server; VENV_PYTHON is checked by the pre-flight.
+  The venv is NOT activated for the later steps — that would leak into every
+  command. Call the interpreter by path instead, in POST_INSTALL and in the
+  systemd unit:
+
+    POST_INSTALL=( ".venv/bin/python manage.py migrate" )
+    ExecStart=/opt/www/app/.venv/bin/uvicorn main:app
+
+  A .venv inside the tree survives 'git reset --hard' only because it is
+  git-ignored. If yours is not, put VENV_PATH outside TARGET_PATH.
 
 CONFIGURATION
   Start one with '--new': it asks for name, mode, repository, branch, SSH key,
@@ -979,6 +1001,7 @@ TARGET_GROUP="www-data"
 # Step toggles — empty = "let the stack decide" (see apply_stack_defaults).
 # Migrations are NOT a toggle here: they live in POST_INSTALL in the config.
 DO_COMPOSER=""
+DO_VENV=""
 DO_PERMISSIONS=""
 DO_NGINX=""
 DO_EMAIL=""
@@ -992,6 +1015,14 @@ WRITABLE_DIRS_EXTRA=""
 # "unable to open database file". Empty = stack default.
 RUNTIME_DIRS=""
 COMPOSER_FLAGS="--no-dev --no-interaction --prefer-dist"
+# Python virtualenv (stack python-nginx). VENV_PATH is relative to TARGET_PATH
+# unless absolute: keep it OUTSIDE the tree if you do not want "git reset --hard"
+# to wipe it at every deploy. VENV_REQUIREMENTS is the file pip installs from;
+# VENV_PYTHON is the interpreter used to CREATE the venv (not the one inside it).
+VENV_PATH=".venv"
+VENV_PYTHON="python3"
+VENV_REQUIREMENTS="requirements.txt"
+VENV_PIP_FLAGS="--upgrade --disable-pip-version-check"
 NGINX_VHOST=""
 SEND_EMAIL_BIN="/usr/local/sbin/send-deploy-email"
 # ── Post-install commands (bare) ──────────────────────────────────────────────
@@ -1082,6 +1113,7 @@ apply_stack_defaults() {
   case "$STACK" in
     php-nginx)
       _def DO_COMPOSER "yes"
+      _def DO_VENV "no"
       _def DO_PERMISSIONS "yes"
       _def DO_NGINX "yes"
       _def DO_EMAIL "no"
@@ -1101,6 +1133,7 @@ apply_stack_defaults() {
                            # POST_INSTALL/VERIFY (npm build, migrate --force, *:cache,
                            # storage:link, migrate:status) live in the config.
       _def DO_COMPOSER "yes"
+      _def DO_VENV "no"
       _def DO_PERMISSIONS "yes"
       _def DO_NGINX "yes"
       _def DO_EMAIL "no"
@@ -1109,6 +1142,7 @@ apply_stack_defaults() {
       ;;
     static-nginx)          # plain static site served by nginx: no build steps
       _def DO_COMPOSER "no"
+      _def DO_VENV "no"
       _def DO_PERMISSIONS "yes"
       _def DO_NGINX "yes"
       _def DO_EMAIL "no"
@@ -1123,6 +1157,7 @@ apply_stack_defaults() {
                            # the app's systemd unit user, so no app-writable repo dir
                            # is needed by default (add via WRITABLE_DIRS if required).
       _def DO_COMPOSER "no"
+      _def DO_VENV "no"
       _def DO_PERMISSIONS "yes"
       _def DO_NGINX "yes"
       _def DO_EMAIL "no"
@@ -1145,7 +1180,16 @@ apply_stack_defaults() {
                            # Keep the state OUTSIDE the tree and symlink it in, or
                            # list it in WRITABLE_DIRS only if it is genuinely
                            # git-ignored and disposable.
+                           #
+                           # DO_VENV is the one step this stack turns ON: the
+                           # virtualenv is to a Python project what composer is to
+                           # a PHP one, and every project was re-implementing it by
+                           # hand in POST_INSTALL. VENV_PATH defaults to .venv
+                           # inside the tree, which `git reset --hard` leaves alone
+                           # only because it is git-ignored — point it outside the
+                           # tree if yours is not.
       _def DO_COMPOSER "no"
+      _def DO_VENV "yes"
       _def DO_PERMISSIONS "yes"
       _def DO_NGINX "yes"
       _def DO_EMAIL "no"
@@ -1154,6 +1198,7 @@ apply_stack_defaults() {
       ;;
     none|custom)           # no stack assumptions: rely entirely on the config
       _def DO_COMPOSER "no"
+      _def DO_VENV "no"
       _def DO_PERMISSIONS "yes"
       _def DO_NGINX "no"
       _def DO_EMAIL "no"
@@ -1662,6 +1707,9 @@ deploy_bare() {
     need_bin() { command -v "$1" >/dev/null 2>&1 && pf_ok "found: $1" || pf_fail "required command not found: $1"; }
     need_bin git
     [[ "$DO_COMPOSER" == "yes" ]] && need_bin composer
+    # The venv is created with VENV_PYTHON, so that is the binary that must be on
+    # PATH — not the interpreter that ends up inside the venv.
+    [[ "$DO_VENV" == "yes" ]] && need_bin "$VENV_PYTHON"
     # Post-install: check the leading binary of each command is on PATH (skipping
     # db-tagged commands when --no-db, since they won't run).
     local entry
@@ -1789,6 +1837,47 @@ deploy_bare() {
       fi
     else
       log "No composer.json — skipping composer install"
+    fi
+  fi
+
+  # ── Python virtualenv ───────────────────────────────────────────────────────
+  # Create (or reuse) the venv and install the requirements into it. The venv is
+  # NOT rebuilt from scratch on every deploy: 'python3 -m venv' on an existing
+  # directory is a no-op for what is already there, so a redeploy only reinstalls
+  # the requirements — which is also what makes a rollback cheap.
+  #
+  # Nothing here activates the venv for POST_INSTALL: that would leak into every
+  # later command. The config calls the interpreter by path instead, e.g.
+  #   POST_INSTALL=( ".venv/bin/python manage.py migrate" )
+  # and the systemd unit does the same with ExecStart.
+  if [[ "$DO_VENV" == "yes" ]]; then
+    local venv_abs req_abs
+    case "$VENV_PATH" in
+      /*) venv_abs="$VENV_PATH" ;;
+      *)  venv_abs="$TARGET_PATH/$VENV_PATH" ;;
+    esac
+    case "$VENV_REQUIREMENTS" in
+      /*) req_abs="$VENV_REQUIREMENTS" ;;
+      *)  req_abs="$TARGET_PATH/$VENV_REQUIREMENTS" ;;
+    esac
+
+    if [[ -d "$venv_abs" ]]; then
+      log "Virtualenv present: $venv_abs"
+    else
+      log "Creating virtualenv: $venv_abs ($VENV_PYTHON)"
+      run "$VENV_PYTHON" -m venv "$venv_abs" \
+        || fail_and_rollback "could not create the virtualenv in $venv_abs (is python3-venv installed?)"
+    fi
+
+    if [[ -f "$req_abs" ]]; then
+      log "pip install -r ${VENV_REQUIREMENTS} ($VENV_PIP_FLAGS)"
+      if [[ "$DRY_RUN" != "yes" ]]; then
+        # shellcheck disable=SC2086
+        ( cd "$TARGET_PATH" && "$venv_abs/bin/pip" install $VENV_PIP_FLAGS -r "$req_abs" ) \
+          || fail_and_rollback "pip install failed (requirements: $req_abs)"
+      fi
+    else
+      log "No $VENV_REQUIREMENTS — virtualenv created, nothing installed"
     fi
   fi
 

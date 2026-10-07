@@ -3,7 +3,7 @@
 > **Sebyone S.r.l.** — <https://sebyone.it>
 > Parametric deploy tool per ambienti di test/stage/locale — bare-metal
 > (nginx/systemd) e Docker Compose
-> Version **3.1.1** · Author: Paolo Lo Giacco <p.logiacco@sebyone.it>
+> Version **3.2.1** · Author: Paolo Lo Giacco <p.logiacco@sebyone.it>
 > © 2026 Sebyone S.r.l. — proprietary, all rights reserved.
 
 Un solo script pubblica quanti progetti vuoi, in due modalità, sugli ambienti di
@@ -550,7 +550,11 @@ alla loro copia dello strumento.
 | `STACK` | `php-nginx` | Profilo del progetto (vedi sotto) |
 | `TARGET_PATH` | — | Dove clonare sul server (**obbligatorio**) |
 | `TARGET_USER` / `TARGET_GROUP` | `www-data` | Proprietario delle cartelle scrivibili |
-| `DO_COMPOSER` / `DO_PERMISSIONS` / `DO_NGINX` / `DO_EMAIL` | *(dallo stack)* | Interruttori dei passi |
+| `DO_COMPOSER` / `DO_VENV` / `DO_PERMISSIONS` / `DO_NGINX` / `DO_EMAIL` | *(dallo stack)* | Interruttori dei passi |
+| `VENV_PATH` | `.venv` | Virtualenv: relativo a `TARGET_PATH` o assoluto ([vedi](#virtualenv-python-do_venv)) |
+| `VENV_PYTHON` | `python3` | Interprete usato per creare il venv |
+| `VENV_REQUIREMENTS` | `requirements.txt` | File dei requirements installato con pip |
+| `VENV_PIP_FLAGS` | `--upgrade --disable-pip-version-check` | Flag di `pip install` |
 | `COMPOSER_FLAGS` | `--no-dev --no-interaction --prefer-dist` | Flag di `composer install` |
 | `WRITABLE_DIRS` | *(dallo stack)* | Cartelle rese scrivibili dal web user (**sostituisce** il default) |
 | `WRITABLE_DIRS_EXTRA` | *(vuoto)* | Cartelle **aggiunte** al default dello stack |
@@ -741,7 +745,7 @@ bare**: un `.ddep` ignora `STACK`.
 | `php-nginx` | sì | sì | sì | `storage vendor` |
 | `static-nginx` | no | sì | sì | *(nessuna)* |
 | `node-spring-nginx` | no | sì | sì | *(nessuna)* |
-| `python-nginx` | no | sì | sì | *(nessuna)* |
+| `python-nginx` | no¹ | sì | sì | *(nessuna)* |
 | `none` | no | sì | **no** | *(nessuna)* |
 
 - **`php-laravel`** — crea prima del post-install `storage/framework/{cache,
@@ -757,7 +761,12 @@ bare**: un `.ddep` ignora `STACK`.
   `systemctl restart` stanno in `POST_INSTALL`, nginx fa solo reverse proxy. Gli
   artefatti sono letti dall'utente delle unit systemd, quindi per default nessuna
   cartella del repo è scrivibile.
-- **`python-nginx`** — niente composer: virtualenv, unit e riavvio in
+¹ `python-nginx` non usa composer ma accende `DO_VENV`: vedi
+[Virtualenv Python](#virtualenv-python-do_venv).
+
+- **`python-nginx`** — niente composer, ma **`DO_VENV="yes"`**: il deploy crea
+  il virtualenv e vi installa i `requirements.txt` (vedi
+  [sotto](#virtualenv-python-do_venv)). Unit systemd e riavvio restano in
   `POST_INSTALL`. **Nessuna cartella scrivibile per scelta**: il deploy fa
   `git reset --hard`, quindi lo stato tenuto dentro l'albero viene riportato
   indietro a ogni pubblicazione — e un file **tracciato** viene attivamente
@@ -766,6 +775,51 @@ bare**: un `.ddep` ignora `STACK`.
 - **`none`** — nessuna assunzione: tutti i passi vengono dalla config. I permessi
   girano comunque, nginx **no**.
 
+### Virtualenv Python (`DO_VENV`)
+
+Acceso di default **solo** per `python-nginx`, ma attivabile su qualsiasi stack.
+Crea il venv se manca e installa i requirements; un redeploy **riusa** il venv
+esistente e reinstalla solo i requirements — il che rende anche il rollback
+rapido.
+
+| Parametro | Default | Significato |
+|---|---|---|
+| `DO_VENV` | *(dallo stack)* | `yes` crea il venv e installa i requirements |
+| `VENV_PATH` | `.venv` | Relativo a `TARGET_PATH`, oppure **assoluto** |
+| `VENV_PYTHON` | `python3` | Interprete usato per **creare** il venv (verificato dal pre-flight) |
+| `VENV_REQUIREMENTS` | `requirements.txt` | Relativo a `TARGET_PATH`, oppure assoluto |
+| `VENV_PIP_FLAGS` | `--upgrade --disable-pip-version-check` | Flag di `pip install` |
+
+Serve `python3-venv` sul server:
+
+```bash
+sudo apt install -y python3 python3-venv
+```
+
+**Il venv non viene attivato** per i passi successivi: un `activate` resterebbe
+appiccicato a ogni comando seguente. Richiama l'interprete **per percorso**, sia
+in `POST_INSTALL` sia nella unit systemd:
+
+```bash
+POST_INSTALL=(
+  ".venv/bin/python manage.py migrate --noinput"
+  ".venv/bin/python manage.py collectstatic --noinput"
+)
+```
+
+```ini
+ExecStart=/opt/www/progetto/.venv/bin/uvicorn main:app --host 127.0.0.1 --port 8000
+```
+
+> **Attenzione a dove lo metti.** Un `.venv` dentro `TARGET_PATH` sopravvive al
+> `git reset --hard` del deploy **solo perché è git-ignored**. Se non lo è —
+> oppure se preferisci che non venga toccato affatto — punta `VENV_PATH` fuori
+> dall'albero:
+>
+> ```bash
+> VENV_PATH="/var/lib/progetto/venv"
+> ```
+
 ### Sovrascrivere i default
 
 Ogni valore dello stack si sovrascrive nella config:
@@ -773,6 +827,7 @@ Ogni valore dello stack si sovrascrive nella config:
 ```bash
 STACK="php-nginx"
 DO_COMPOSER="no"                  # questo progetto non usa composer
+DO_VENV="yes"                     # ...ma ha un virtualenv Python
 WRITABLE_DIRS_EXTRA="public/media" # aggiunge al default dello stack
 # WRITABLE_DIRS="..."             # SOSTITUISCE il default dello stack
 ```
@@ -1005,9 +1060,51 @@ volta con `nginx -t && systemctl reload nginx`.
 ### Stack `python-nginx`
 
 Servizio **Python** (FastAPI/uvicorn, Flask, qualunque WSGI/ASGI) avviato da una
-**sua unit systemd** dietro nginx come reverse proxy. Niente PHP/composer: il
-virtualenv, la unit e il riavvio stanno in `POST_INSTALL`; nginx fa solo reverse
-proxy e viene ricaricato.
+**sua unit systemd** dietro nginx come reverse proxy. Niente PHP/composer, ma il
+**virtualenv è gestito dal deploy** (`DO_VENV="yes"`, vedi
+[Virtualenv Python](#virtualenv-python-do_venv)): unit systemd e riavvio restano
+in `POST_INSTALL`, nginx fa solo reverse proxy e viene ricaricato.
+
+Prerequisiti sul server (Debian):
+
+```bash
+sudo apt update
+sudo apt install -y python3 python3-venv nginx
+```
+
+Config tipica:
+
+```bash
+STACK="python-nginx"
+TARGET_PATH="/opt/www/progetto"
+
+# VENV_PATH=".venv"                  # default; assoluto se lo vuoi fuori dall'albero
+# VENV_REQUIREMENTS="requirements.txt"
+
+POST_INSTALL=(
+  "db: .venv/bin/python manage.py migrate --noinput"
+  ".venv/bin/python manage.py collectstatic --noinput"
+  "systemctl restart progetto"
+)
+VERIFY=( ".venv/bin/python tools/testenv.py" )
+HTTP_CHECK=( "http://127.0.0.1:8000/health" "https://progetto.example.com/ 200" )
+```
+
+L'interprete si richiama **per percorso**: il deploy non attiva il venv, e la
+unit systemd fa lo stesso.
+
+```ini
+[Unit]
+Description=Progetto (FastAPI/uvicorn)
+After=network.target
+[Service]
+User=www-data
+WorkingDirectory=/opt/www/progetto
+ExecStart=/opt/www/progetto/.venv/bin/uvicorn main:app --host 127.0.0.1 --port 8000
+Restart=on-failure
+[Install]
+WantedBy=multi-user.target
+```
 
 > **Perché questo stack non dà nessuna cartella scrivibile nel repo.** Un progetto
 > Python tiene il suo stato in una directory che il servizio scrive (SQLite,

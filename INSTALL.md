@@ -1,6 +1,6 @@
 # Installazione — Linux
 
-> **Sebyone S.r.l.** — <https://sebyone.it> · `deployer.sh` v3.1.1
+> **Sebyone S.r.l.** — <https://sebyone.it> · `deployer.sh` v3.2.1
 > © 2026 Sebyone S.r.l. — proprietary, all rights reserved.
 > Guida completa: **[docs/DEPLOYER.md](docs/DEPLOYER.md)** · versioni:
 > **[CHANGELOG.md](CHANGELOG.md)**
@@ -30,7 +30,7 @@ sudo apt install -y php-cli php-fpm php-mbstring php-curl php-xml
 # stack node-spring-nginx
 sudo apt install -y nodejs npm maven openjdk-21-jdk
 
-# stack python-nginx
+# stack python-nginx (il deploy crea il virtualenv: serve python3-venv)
 sudo apt install -y python3 python3-venv
 
 # modalità docker
@@ -51,7 +51,7 @@ sudo wget -O deployer.sh \
   https://raw.githubusercontent.com/sebyone/devops-deployer/main/linux/debian/deployer.sh
 sudo chmod +x deployer.sh
 
-./deployer.sh --version    # deployer.sh v3.1.1 — Sebyone S.r.l.
+./deployer.sh --version    # deployer.sh v3.2.1 — Sebyone S.r.l.
 ./deployer.sh --list       # nessun progetto configurato: è corretto
 ```
 
@@ -197,7 +197,7 @@ sudo DEPLOYER_UPDATE_URL="<raw-url-con-token>" ./deployer.sh --update
 > cd /opt/deployer
 > sudo wget -O deployer.sh \
 >   https://raw.githubusercontent.com/sebyone/devops-deployer/main/linux/debian/deployer.sh
-> sudo chmod +x deployer.sh && ./deployer.sh --version   # v3.1.1
+> sudo chmod +x deployer.sh && ./deployer.sh --version   # v3.2.1
 > sudo mv conf .deps
 > ./deployer.sh --list                                   # rielenca i progetti
 > ```

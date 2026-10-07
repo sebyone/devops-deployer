@@ -54,8 +54,20 @@ TARGET_USER="www-data"
 TARGET_GROUP="www-data"
 
 # --- Passi (vuoto = default dello stack) -------------------------------------
-# DO_COMPOSER="yes"   DO_PERMISSIONS="yes"   DO_NGINX="yes"   DO_EMAIL="no"
+# DO_COMPOSER="yes"  DO_VENV="no"  DO_PERMISSIONS="yes"  DO_NGINX="yes"  DO_EMAIL="no"
 COMPOSER_FLAGS="--no-dev --no-interaction --prefer-dist --optimize-autoloader"
+
+# --- Virtualenv Python (DO_VENV="yes"; acceso di default solo per python-nginx) -
+# Crea il venv se manca, poi installa i requirements. Un redeploy riusa il venv
+# esistente e reinstalla solo i requirements. Serve python3-venv sul server.
+# Il venv NON viene attivato per i passi successivi: richiama l'interprete per
+# percorso, es. POST_INSTALL=( ".venv/bin/python manage.py migrate" ).
+# Un .venv dentro l'albero sopravvive a "git reset --hard" solo perché
+# git-ignored: se non lo è, punta VENV_PATH FUORI da TARGET_PATH.
+# VENV_PATH=".venv"                     # relativo a TARGET_PATH, oppure assoluto
+# VENV_PYTHON="python3"                 # interprete usato per CREARE il venv
+# VENV_REQUIREMENTS="requirements.txt"
+# VENV_PIP_FLAGS="--upgrade --disable-pip-version-check"
 
 # --- Directory scrivibili / a runtime (vuoto = default dello stack) ----------
 # WRITABLE_DIRS sovrascrive il default; WRITABLE_DIRS_EXTRA lo estende soltanto.

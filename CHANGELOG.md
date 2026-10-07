@@ -15,6 +15,53 @@ sotto [Storico 1.x](#storico-1x--bare-deploysh).
 
 ## Versioni
 
+- **3.2.1** — avanzamento di versione senza modifiche funzionali: lo strumento si
+  comporta esattamente come la 3.2.0. Nessuna azione richiesta sui server, oltre
+  al consueto `./deployer.sh --update`.
+
+- **3.2.0** — **supporto nativo al virtualenv Python** nello stack
+  `python-nginx`.
+
+  Prima il venv era lasciato interamente a `POST_INSTALL`: ogni progetto Python
+  se lo ricreava a mano, con le sue convenzioni e i suoi errori. Ora è un passo
+  dello strumento, speculare a `composer install` per i progetti PHP.
+
+  ```bash
+  STACK="python-nginx"       # DO_VENV="yes" è il default di questo stack
+  # VENV_PATH=".venv"
+  # VENV_REQUIREMENTS="requirements.txt"
+  ```
+
+  | Parametro | Default | Significato |
+  |---|---|---|
+  | `DO_VENV` | *(dallo stack)* | `yes` crea il venv e installa i requirements |
+  | `VENV_PATH` | `.venv` | Relativo a `TARGET_PATH`, oppure **assoluto** |
+  | `VENV_PYTHON` | `python3` | Interprete usato per **creare** il venv |
+  | `VENV_REQUIREMENTS` | `requirements.txt` | File installato con pip |
+  | `VENV_PIP_FLAGS` | `--upgrade --disable-pip-version-check` | Flag di `pip install` |
+
+  Il venv viene creato solo se manca: un redeploy **riusa** quello esistente e
+  reinstalla soltanto i requirements, il che rende rapido anche il rollback.
+  `VENV_PYTHON` è verificato dal pre-flight, quindi un `python3-venv` mancante
+  è un errore *prima* che il deploy tocchi qualcosa.
+
+  **Il venv non viene attivato** per i passi successivi: un `activate`
+  resterebbe appiccicato a ogni comando seguente. L'interprete si richiama per
+  percorso, in `POST_INSTALL` come nella unit systemd:
+
+  ```bash
+  POST_INSTALL=( "db: .venv/bin/python manage.py migrate --noinput" )
+  ```
+
+  > Un `.venv` dentro `TARGET_PATH` sopravvive al `git reset --hard` del deploy
+  > **solo perché git-ignored**. Se non lo è, punta `VENV_PATH` fuori dall'albero
+  > (es. `/var/lib/progetto/venv`).
+
+  **Nessuna regressione**: `DO_VENV` è `no` per tutti gli altri cinque stack —
+  verificato eseguendo un `--dry-run` per ognuno — ed è sovrascrivibile in
+  entrambe le direzioni (`DO_VENV="no"` su `python-nginx`, `DO_VENV="yes"` su
+  qualunque altro).
+
 - **3.1.1** — avanzamento di versione senza modifiche funzionali: lo strumento si
   comporta esattamente come la 3.1.0. Nessuna azione richiesta sui server, oltre
   al consueto `./deployer.sh --update`.

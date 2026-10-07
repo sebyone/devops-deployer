@@ -85,6 +85,12 @@ Punti da conoscere prima di toccare qualcosa:
   **Senza flag gira solo il set `default`**: i set con label sono opt-in (3.0.0).
   Non reintrodurre l'esecuzione automatica di tutti i set — un seed che riparte a
   ogni deploy è ciò che il tag esiste per evitare.
+- **Virtualenv Python.** `DO_VENV` è il passo speculare a `DO_COMPOSER`: acceso
+  di default solo da `python-nginx`, crea il venv se manca e installa i
+  requirements. **Non attivare mai il venv** per i passi successivi — un
+  `activate` resterebbe appiccicato a ogni comando: la config richiama
+  l'interprete per percorso (`.venv/bin/python …`). `VENV_PYTHON` va verificato
+  nel pre-flight, come ogni binario richiesto.
 - **Stack (solo bare).** [`apply_stack_defaults`](linux/debian/deployer.sh#L422) riempie **solo
   i valori vuoti**: ciò che la config imposta vince sempre. Per aggiungere uno
   stack basta un `case` qui — e aggiornare l'elenco nel messaggio d'errore, in

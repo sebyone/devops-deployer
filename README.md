@@ -1,7 +1,7 @@
 # devops-deployer
 
 > **Sebyone S.r.l.** — <https://sebyone.it> · proprietary, © 2026 Sebyone S.r.l.
-> Version **3.1.1** · Author: Paolo Lo Giacco <p.logiacco@sebyone.it>
+> Version **3.2.1** · Author: Paolo Lo Giacco <p.logiacco@sebyone.it>
 
 Strumento di deploy parametrico per gli ambienti di **test, stage e locale**: un
 solo script bash pubblica molti progetti, prendendo il codice dalla loro
@@ -82,8 +82,11 @@ le cartelle scrivibili di default, che la config può sempre sovrascrivere.
 | PHP **generico** su nginx + PHP-FPM | `php-nginx` | sì | sì | `storage vendor` |
 | sito **statico** | `static-nginx` | no | sì | *(nessuna)* |
 | **SvelteKit + Spring Boot** dietro proxy | `node-spring-nginx` | no | sì | *(nessuna)* |
-| servizio **Python** con unit systemd | `python-nginx` | no | sì | *(nessuna)* |
+| servizio **Python** con unit systemd | `python-nginx` | no¹ | sì | *(nessuna)* |
 | nessuna delle precedenti | `none` | no | **no** | *(nessuna)* |
+
+¹ `python-nginx` non usa composer ma **crea il virtualenv** e installa i
+`requirements.txt` (`DO_VENV`, `VENV_PATH`, `VENV_REQUIREMENTS`).
 
 Uno `STACK` non previsto è un errore fatale, non un default silenzioso. Dettagli
 di ogni profilo, prerequisiti e come sovrascrivere i default: [Parte I della
