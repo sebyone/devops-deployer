@@ -1,6 +1,6 @@
 # Installazione — Linux
 
-> **Sebyone S.r.l.** — <https://sebyone.it> · `deployer.sh` v3.2.1
+> **Sebyone S.r.l.** — <https://sebyone.it> · `deployer.sh` v3.3.0
 > © 2026 Sebyone S.r.l. — proprietary, all rights reserved.
 > Guida completa: **[docs/DEPLOYER.md](docs/DEPLOYER.md)** · versioni:
 > **[CHANGELOG.md](CHANGELOG.md)**
@@ -51,7 +51,7 @@ sudo wget -O deployer.sh \
   https://raw.githubusercontent.com/sebyone/devops-deployer/main/linux/debian/deployer.sh
 sudo chmod +x deployer.sh
 
-./deployer.sh --version    # deployer.sh v3.2.1 — Sebyone S.r.l.
+./deployer.sh --version    # deployer.sh v3.3.0 — Sebyone S.r.l.
 ./deployer.sh --list       # nessun progetto configurato: è corretto
 ```
 
@@ -117,9 +117,19 @@ sudo ./deployer.sh progetto --dry-run     # valida config e pre-flight
 sudo ./deployer.sh progetto --init        # clona il codice e si ferma
 ```
 
-`--init` porta giù il codice e **non esegue nulla**: all'uscita elenca cosa resta
-da configurare e i comandi da rilanciare. Predisponi ora vhost nginx, unit
-systemd o `.env`, poi:
+`--init` porta giù il codice e **non esegue nulla**: niente composer, virtualenv,
+`POST_INSTALL`, migrazioni o reload di nginx. All'uscita elenca cosa resta da
+configurare — segnalando quali array della config sono ancora vuoti — e i comandi
+da rilanciare.
+
+È **idempotente**: se la cartella è già un checkout git lo segnala ed esce `0`,
+quindi è sicuro in uno script di provisioning rieseguibile. Se invece esiste, non
+è vuota e non è un repository git, fallisce (exit `1`) anziché clonarci dentro.
+Non viene registrato nello storico: non è stato pubblicato nulla, quindi
+`--rollback` non lo considera un bersaglio. Dettagli:
+[`--init` nella guida](docs/DEPLOYER.md#--init--primo-checkout-locale).
+
+Predisponi ora vhost nginx, unit systemd o `.env`, poi:
 
 ```bash
 sudo ./deployer.sh progetto --no-db       # primo deploy, database intatto
@@ -197,7 +207,7 @@ sudo DEPLOYER_UPDATE_URL="<raw-url-con-token>" ./deployer.sh --update
 > cd /opt/deployer
 > sudo wget -O deployer.sh \
 >   https://raw.githubusercontent.com/sebyone/devops-deployer/main/linux/debian/deployer.sh
-> sudo chmod +x deployer.sh && ./deployer.sh --version   # v3.2.1
+> sudo chmod +x deployer.sh && ./deployer.sh --version   # v3.3.0
 > sudo mv conf .deps
 > ./deployer.sh --list                                   # rielenca i progetti
 > ```

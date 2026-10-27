@@ -15,6 +15,52 @@ sotto [Storico 1.x](#storico-1x--bare-deploysh).
 
 ## Versioni
 
+- **3.3.0** — nuovo **[docs/tools-specs.md](docs/tools-specs.md)**: manuale per
+  sviluppare `postdeploy` e `testenv`.
+
+  La Parte II della guida dava il **contratto** — le sei regole, i codici
+  d'uscita, l'idempotenza — ma non come si scrivono i tool, e soprattutto non
+  cosa cambia da uno `STACK` all'altro. Quella parte si ricavava leggendo
+  implementazioni esistenti.
+
+  Il documento copre: forma dei tool (un file, nessuna dipendenza, nessun passo
+  di build, con la tabella delle invocazioni per linguaggio), i tre **helper da
+  scrivere una volta** (`run()` con `inheritIO()`, `capture()`, `main()` con
+  l'exit esplicito), i sottocomandi di `postdeploy`, cosa deve controllare
+  `testenv`, l'idempotenza del database e una **checklist** finale.
+
+  La parte che mancava davvero è §5, **le specificità per stack**: per ciascuno
+  dei sei profili dice cosa fa già il deploy e che quindi **non va rifatto** nel
+  tool — `composer install` e i `RUNTIME_DIRS` in `php-laravel`, il **virtualenv**
+  in `python-nginx` (dalla 3.2.0) — più le trappole proprie di ognuno. Include la
+  modalità docker, dove `STACK` è ignorato, la CWD è quella dell'immagine e
+  `VERIFY` non esiste: l'equivalente è `HEALTHCHECK`.
+
+  Collegato da README, guida (Parte II, §5), `AI-facing.md` e CLAUDE.md. Nessuna
+  modifica al comportamento dello strumento.
+
+- **3.2.2** — documentazione di `--init`: era descritto in poche righe, e per di
+  più fra le *opzioni* invece che fra i comandi.
+
+  **In `--help`** `--init` ha ora una sezione propria, come gli altri comandi, e
+  sparisce dall'elenco delle opzioni dove figurava per errore. Documenta ciò che
+  prima andava scoperto provando: i **tre esiti** (cartella vuota → clona ed
+  elenca cosa manca; già un checkout → lo segnala ed esce `0`; esistente non
+  vuota e non git → errore, exit `1`), il fatto che usa `BRANCH` dalla config e
+  rispetta `--bare`/`--docker`, e che salta anche il **virtualenv** oltre a
+  composer e `POST_INSTALL`.
+
+  **Nella guida** la sezione si articola in «I tre esiti», «Cosa stampa
+  all'uscita» — con l'output reale del comando, verificato eseguendolo — e
+  «Ordine tipico alla prima pubblicazione», ora corretto: `--dry-run` viene
+  *prima* di `--init`, non dopo.
+
+  **README**: `--init` compariva sia fra i comandi sia fra le opzioni; resta solo
+  fra i comandi. **INSTALL.md** e **AI-facing.md** aggiungono idempotenza, codici
+  d'uscita e il fatto che non viene registrato nello storico.
+
+  Nessuna modifica al comportamento.
+
 - **3.2.1** — avanzamento di versione senza modifiche funzionali: lo strumento si
   comporta esattamente come la 3.2.0. Nessuna azione richiesta sui server, oltre
   al consueto `./deployer.sh --update`.

@@ -38,6 +38,7 @@ reali sono git-ignored e vivono sui server o nei repo dei progetti.
 | [docs/DEPLOYER.md](docs/DEPLOYER.md) | **La guida**, in due parti: *Parte I* lo strumento (passi, parametri, stack, prerequisiti, troubleshooting), *Parte II* come rendere compatibile un progetto e il contratto dei tool `postdeploy`/`testenv`. |
 | [INSTALL.md](INSTALL.md) | Installazione su Linux: requisiti, primo progetto, aggiornamento, disinstallazione. |
 | [CHANGELOG.md](CHANGELOG.md) | Storico delle versioni e note di migrazione. |
+| [docs/tools-specs.md](docs/tools-specs.md) | Manuale di implementazione dei tool di progetto `postdeploy`/`testenv`: forma, helper, sottocomandi, specificità per `STACK`. Da aggiornare quando cambia uno stack o il contratto. |
 | [AI-facing.md](AI-facing.md) | Contratto in forma operativa per **agenti AI** che adeguano un progetto: struttura, config, sei regole dei tool, checklist verificabile. |
 
 **Il percorso `linux/debian/` è la piattaforma, non la struttura d'installazione.**
@@ -186,6 +187,7 @@ allineati:
 6. [README.md](README.md) — se cambiano comandi, opzioni o versione.
 7. [INSTALL.md](INSTALL.md) — se cambiano requisiti, percorsi d'installazione o la procedura di update.
 8. [AI-facing.md](AI-facing.md) — se cambia il contratto con i progetti o l'elenco degli `STACK`: è la fonte che gli agenti AI seguono, e un'informazione stale lì produce progetti non conformi.
+9. [docs/tools-specs.md](docs/tools-specs.md) — se cambia uno `STACK` o ciò che il deploy fa *al posto* del progetto (es. il venv dalla 3.2.0): il documento dice esplicitamente cosa NON rifare in `postdeploy`.
 
 Una versione nuova va rilasciata su `main`: i server si allineano con
 `./deployer.sh --update`, che scarica da

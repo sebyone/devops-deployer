@@ -1,6 +1,6 @@
 # AI-facing.md — istruzioni per agenti AI
 
-> **Sebyone S.r.l.** — `deployer.sh` v3.2.1 · © 2026 Sebyone S.r.l.
+> **Sebyone S.r.l.** — `deployer.sh` v3.3.0 · © 2026 Sebyone S.r.l.
 > Riferimento umano: [docs/DEPLOYER.md](docs/DEPLOYER.md) · installazione:
 > [INSTALL.md](INSTALL.md)
 
@@ -307,11 +307,16 @@ Prima di dichiarare il lavoro finito, verifica **ognuno** di questi punti:
 
 Poi verifica sul campo, in quest'ordine — ogni passo valida il precedente:
 
+`--init` è il passo che separa «portare giù il codice» da «eseguirlo»: clona e si
+ferma, così vhost, unit systemd e `.env` si preparano su un albero reale. Al
+termine elenca cosa resta da configurare, segnalando quali array sono ancora
+vuoti — usalo come riscontro del lavoro fatto.
+
 ```bash
 /opt/deployer/deployer.sh --list                  # lo strumento vede la config
 /opt/deployer/deployer.sh <progetto> --list-db    # i set db: sono quelli attesi
 sudo /opt/deployer/deployer.sh <progetto> --dry-run
-sudo /opt/deployer/deployer.sh <progetto> --init  # clona e si ferma
+sudo /opt/deployer/deployer.sh <progetto> --init  # clona e si ferma, non esegue nulla
 # → predisponi vhost nginx / unit systemd / .env
 sudo /opt/deployer/deployer.sh <progetto> --no-db # isola i problemi di codice
 sudo /opt/deployer/deployer.sh <progetto>         # deploy completo
@@ -345,6 +350,7 @@ sudo /opt/deployer/deployer.sh <progetto>         # deploy completo
 Quando questo file non basta, leggi — in quest'ordine:
 
 1. **`./deployer.sh --help`** — sempre allineato alla versione installata.
-2. **[docs/DEPLOYER.md](docs/DEPLOYER.md), Parte II** — il contratto con esempi di codice completi.
-3. **[docs/DEPLOYER.md](docs/DEPLOYER.md), Parte I** — tutti i parametri, i profili `STACK`, i prerequisiti.
-4. **`linux/debian/.deps/example.dep` / `.ddep`** — i template commentati da cui partire.
+2. **[docs/tools-specs.md](docs/tools-specs.md)** — come si scrivono `postdeploy` e `testenv`: helper, sottocomandi, specificità per stack.
+3. **[docs/DEPLOYER.md](docs/DEPLOYER.md), Parte II** — il contratto con esempi di codice completi.
+4. **[docs/DEPLOYER.md](docs/DEPLOYER.md), Parte I** — tutti i parametri, i profili `STACK`, i prerequisiti.
+5. **`linux/debian/.deps/example.dep` / `.ddep`** — i template commentati da cui partire.

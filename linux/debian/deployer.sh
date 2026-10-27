@@ -7,7 +7,7 @@ set -euo pipefail
 #  — bare-metal (nginx/systemd) and Docker Compose
 # -----------------------------------------------------------------------------
 #  File     : deployer.sh
-#  Version  : 3.2.1
+#  Version  : 3.3.0
 #  Author   : Paolo Lo Giacco <p.logiacco@sebyone.it>
 #  License  : proprietary — © 2026 Sebyone S.r.l. All rights reserved.
 # -----------------------------------------------------------------------------
@@ -43,7 +43,7 @@ set -euo pipefail
 #  it is hidden from a plain `ls` — use `ls -a`.)
 # =============================================================================
 
-DEPLOYER_VERSION="3.2.1"
+DEPLOYER_VERSION="3.3.0"
 
 # Canonical source of the tool: --update fetches this file and replaces itself.
 # The path carries the target platform (linux/debian): the tool is built and
@@ -465,6 +465,7 @@ deployer.sh v$DEPLOYER_VERSION — Sebyone S.r.l.
 USAGE
   $0 <project> [options]        deploy a project
   $0 <project> --init           first local checkout: clone the repo, stop there
+                                (see the --init section below)
   $0 <project> --rollback       go back to the previous successful deploy
   $0 <project> --history        show the recorded deploy history
   $0 <project> --list-db        list the DB sets the config declares
@@ -482,15 +483,6 @@ USAGE
 
 OPTIONS
   Both modes
-    --init          first local checkout and NOTHING else: clone the repository
-                    into TARGET_PATH (bare) / PROJECT_ROOT (docker) and stop, so
-                    the code can be inspected and the vhost, systemd unit or
-                    .env put in place before anything runs against it. A deploy
-                    clones too, but then goes on to composer, POST_INSTALL,
-                    migrations and the nginx reload. On exit it prints what still
-                    has to be configured and the commands to re-run. Idempotent:
-                    an existing checkout is reported and exits 0. Not recorded in
-                    the history — nothing has been published yet.
     --bare          use <project>.dep  and deploy in bare mode
     --docker        use <project>.ddep and deploy in docker mode
                     Only needed when BOTH files exist for the same project name:
@@ -531,6 +523,41 @@ DEPLOY STEPS
   Any failure after the code has been replaced triggers the rollback: the
   previously live commit is restored and put back in service. Migrations are NOT
   undone — declare that in ROLLBACK_CMDS if the project needs it.
+
+--init — FIRST LOCAL CHECKOUT, AND NOTHING ELSE
+  $0 <project> --init
+
+  Clones the repository into TARGET_PATH (bare) or PROJECT_ROOT (docker) and
+  STOPS there: no composer, no virtualenv, no POST_INSTALL, no migrations, no
+  nginx reload. A deploy clones too when the tree is missing, but then runs
+  everything to the end — and on the first round that is usually not what you
+  want, because the vhost, the systemd unit or the .env are not in place yet.
+  --init puts the code on disk so those can be prepared against something real.
+
+  Uses BRANCH from the config, and honours --bare / --docker when both configs
+  exist for the same project name.
+
+  Three outcomes:
+    fresh directory      clones, prints the commit, then lists WHAT IS STILL
+                         MISSING: which of POST_INSTALL / VERIFY / HTTP_CHECK
+                         (or POST_UP / HEALTHCHECK) are still empty, the vhost
+                         and systemd unit to install (bare), the env file and
+                         compose to create (docker) — and the commands to re-run.
+    already a checkout   says so with branch and commit, reminds you to check the
+                         configuration, exits 0. Safe in a provisioning script
+                         that runs more than once.
+    non-empty, not git   fails with exit 1 rather than cloning into it.
+
+  --dry-run prints the git clone without running it. The checkout is NOT written
+  to the deploy history: nothing has been published, so --rollback must not treat
+  it as a target.
+
+  Typical first publication:
+    $0 <project> --dry-run     # validate config and pre-flight
+    $0 <project> --init        # code on disk, nothing executed
+    # install vhost / systemd unit / .env
+    $0 <project> --no-db       # first deploy, database untouched
+    $0 <project>               # full deploy
 
 STACKS (bare mode only — set STACK in the .dep)
   A stack is a PROFILE: it fills in the step toggles and the writable dirs for a

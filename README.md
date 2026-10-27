@@ -1,7 +1,7 @@
 # devops-deployer
 
 > **Sebyone S.r.l.** — <https://sebyone.it> · proprietary, © 2026 Sebyone S.r.l.
-> Version **3.2.1** · Author: Paolo Lo Giacco <p.logiacco@sebyone.it>
+> Version **3.3.0** · Author: Paolo Lo Giacco <p.logiacco@sebyone.it>
 
 Strumento di deploy parametrico per gli ambienti di **test, stage e locale**: un
 solo script bash pubblica molti progetti, prendendo il codice dalla loro
@@ -165,7 +165,7 @@ CONF_REVISION="3"              # revisione di questo file
 | Comando | Effetto |
 |---|---|
 | `./deployer.sh <progetto>` | Pubblica il progetto |
-| `./deployer.sh <progetto> --init` | **Primo checkout**: clona la repo e si ferma |
+| `./deployer.sh <progetto> --init` | **Primo checkout**: clona la repo e si ferma, senza eseguire nulla |
 | `./deployer.sh <progetto> --rollback` | Ripubblica il commit del **deploy precedente** |
 | `./deployer.sh <progetto> --history` | Deploy registrati e target di `--rollback` |
 | `./deployer.sh <progetto> --list-db` | Elenca i set `db:` dichiarati dalla config |
@@ -181,7 +181,6 @@ CONF_REVISION="3"              # revisione di questo file
 
 | Opzione | Modalità | Effetto |
 |---|---|---|
-| `--init` | entrambe | Clona e si ferma, prima che qualcosa venga eseguito. Idempotente. |
 | `--bare` / `--docker` | entrambe | Forza `.dep` / `.ddep`: serve se esistono **entrambi** per lo stesso nome |
 | `--no-db` | entrambe | Solo codice: salta i comandi marcati `db:` (migrazioni, seed) |
 | `--db:<label>` | entrambe | Esegue **solo** i set `db:` indicati; ripetibile. **Senza questa flag gira solo il set `default`**: i set con label sono opt-in |
@@ -229,6 +228,7 @@ devops-deployer/
 │       ├── example.dep    template bare
 │       └── example.ddep   template docker
 ├── docs/DEPLOYER.md       la guida: lo strumento + onboarding di un progetto
+├── docs/tools-specs.md    sviluppare i tool postdeploy / testenv
 ├── INSTALL.md             installazione su Linux
 ├── CHANGELOG.md           storico delle versioni
 ├── AI-facing.md           istruzioni per agenti AI
@@ -340,6 +340,9 @@ sudo /opt/deployer/deployer.sh <progetto> --no-db
   (parametri, `STACK`, prerequisiti, troubleshooting) e *rendere compatibile un
   progetto* (struttura, tool `postdeploy`/`testenv`, il contratto che devono
   rispettare).
+- **[docs/tools-specs.md](docs/tools-specs.md)** — manuale per sviluppare i tool
+  `postdeploy` e `testenv`: forma, helper, sottocomandi e le specificità di ogni
+  `STACK`.
 - **[CHANGELOG.md](CHANGELOG.md)** — storico delle versioni e note di migrazione.
 - **[AI-facing.md](AI-facing.md)** — istruzioni per **agenti AI** che devono
   rendere un progetto conforme al contratto: struttura, config, tool, checklist

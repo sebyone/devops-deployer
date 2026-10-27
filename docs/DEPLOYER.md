@@ -3,7 +3,7 @@
 > **Sebyone S.r.l.** — <https://sebyone.it>
 > Parametric deploy tool per ambienti di test/stage/locale — bare-metal
 > (nginx/systemd) e Docker Compose
-> Version **3.2.1** · Author: Paolo Lo Giacco <p.logiacco@sebyone.it>
+> Version **3.3.0** · Author: Paolo Lo Giacco <p.logiacco@sebyone.it>
 > © 2026 Sebyone S.r.l. — proprietary, all rights reserved.
 
 Un solo script pubblica quanti progetti vuoi, in due modalità, sugli ambienti di
@@ -194,32 +194,69 @@ farebbe senza scrivere.
 ```
 
 Clona la repository in `TARGET_PATH` (bare) o `PROJECT_ROOT` (docker) **e si
-ferma lì**: niente composer, niente `POST_INSTALL`, niente migrazioni, niente
-reload di nginx.
+ferma lì**: niente composer, niente virtualenv, niente `POST_INSTALL`, niente
+migrazioni, niente reload di nginx.
 
 Separa «portare giù il codice» da «eseguirlo». Un deploy clona anche lui quando
 l'albero manca, ma poi tira dritto fino in fondo — e al primo giro spesso il
-vhost nginx, la unit systemd o l'`.env` non ci sono ancora.
+vhost nginx, la unit systemd o l'`.env` non ci sono ancora. Con `--init` il
+codice è su disco, così quei file si preparano su qualcosa di reale.
 
-**All'uscita elenca cosa resta da configurare** — la config del progetto
-(segnalando quali array sono ancora vuoti), il vhost e le unit in bare, l'`.env`
-e il compose in docker — e i comandi da **rilanciare** nell'ordine giusto.
+Usa `BRANCH` dalla config, e rispetta `--bare`/`--docker` quando per lo stesso
+nome esistono entrambe le config.
 
-- **Idempotente**: se la cartella è già un checkout git lo segnala ed esce `0`,
-  ricordando di verificare la configurazione. Sicuro in un provisioning
-  rieseguibile.
-- **Non registrato nello storico**: non è stato pubblicato nulla, quindi
-  `--rollback` non lo considera un bersaglio.
-- **Errore esplicito** se la cartella esiste, non è vuota e non è un repository
-  git — invece di provare a clonarci dentro.
-- Rispetta `--dry-run`.
+### I tre esiti
 
-Ordine tipico alla prima pubblicazione:
+| Situazione | Cosa fa |
+|---|---|
+| cartella assente o vuota | clona, stampa il commit, poi **elenca cosa manca** |
+| già un checkout git | lo segnala con ramo e commit, ricorda di verificare la config, esce `0` |
+| esiste, non vuota, non git | **errore** (exit `1`) invece di clonarci dentro |
+
+Il secondo caso lo rende **idempotente**: sicuro in uno script di provisioning
+rieseguito più volte.
+
+### Cosa stampa all'uscita
+
+Non ti lascia indovinare il passo successivo: elenca ciò che resta da
+configurare — segnalando quali array sono **ancora vuoti** — e i comandi da
+rilanciare nell'ordine giusto.
+
+```
+=== Init of 'progetto' completed — the code is on disk, NOTHING was deployed ===
+
+ACTION REQUIRED — the environment is not configured yet.
+Set up the configuration below, then RE-RUN this tool to deploy:
+
+  1. Review the project config:  /opt/deployer/.deps/progetto.dep
+       POST_INSTALL is empty: no build/migration step will run
+       VERIFY is empty: nothing will check the app as www-data
+  2. Install the nginx vhost (document root, PHP-FPM socket) and any
+     systemd unit the project needs — the deploy reloads them, it does
+     not write them.
+     Expected vhost: /etc/nginx/sites-enabled/progetto
+  3. Create whatever the app reads at runtime but git does not carry
+     (.env, secrets, state directories outside the tree).
+
+Then re-run, in this order:
+  ./deployer.sh progetto --dry-run     # validate config and pre-flight, change nothing
+  ./deployer.sh progetto --no-db       # first deploy, leaving the database untouched
+  ./deployer.sh progetto               # full deploy
+```
+
+In modalità docker i punti 2 e 3 cambiano di conseguenza: l'`.env` atteso
+(`ENV_FILE`), il compose da verificare e l'eventuale rete esterna.
+
+**Non viene registrato nello storico**: non è stato pubblicato nulla, quindi
+`--rollback` non lo considera un bersaglio. Rispetta `--dry-run`, che stampa il
+`git clone` senza eseguirlo.
+
+### Ordine tipico alla prima pubblicazione
 
 ```bash
-./deployer.sh progetto --init        # 1. codice su disco
-# 2. vhost nginx / unit systemd / .env
-./deployer.sh progetto --dry-run     # 3. valida config e pre-flight
+./deployer.sh progetto --dry-run     # 1. valida config e pre-flight
+./deployer.sh progetto --init        # 2. codice su disco, niente eseguito
+# 3. vhost nginx / unit systemd / .env
 sudo ./deployer.sh progetto --no-db  # 4. primo deploy, DB intatto
 sudo ./deployer.sh progetto          # 5. deploy completo
 ```
@@ -1465,6 +1502,10 @@ sul DB sbagliato?», e si può lanciare in produzione senza pensarci.
 
 ## 5. `postdeploy` — provisioning
 
+> Questa sezione dà il **contratto**. Il manuale di implementazione — helper da
+> scrivere una volta, sottocomandi e specificità per stack — è in
+> **[tools-specs.md](tools-specs.md)**.
+
 Il tool che costruisce, migra e riavvia. Serve appena il provisioning supera un
 paio di comandi: `POST_INSTALL` deve restare una lista di invocazioni leggibili,
 non uno script bash annidato in un array.
@@ -1810,6 +1851,9 @@ Raccolti dai deploy reali, in ordine di quanto costano.
 ## Riferimenti
 
 - **[INSTALL.md](../INSTALL.md)** — scaricare e installare lo strumento su Linux.
+- **[tools-specs.md](tools-specs.md)** — manuale di implementazione dei tool
+  `postdeploy` e `testenv`: forma, helper riusabili, sottocomandi, e le
+  specificità di ciascuno `STACK`.
 - **[AI-facing.md](../AI-facing.md)** — la Parte II in forma operativa, per
   agenti AI che devono adeguare un progetto: struttura, config, contratto e una
   checklist verificabile.
