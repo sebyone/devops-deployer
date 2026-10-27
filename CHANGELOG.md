@@ -15,6 +15,39 @@ sotto [Storico 1.x](#storico-1x--bare-deploysh).
 
 ## Versioni
 
+- **3.4.0** — nuovo **`--import-all`**: importa tutte le config che una repository
+  espone.
+
+  Una repo può portare **più progetti pubblicabili**, ciascuno con la propria
+  `tools/devops` — in radice e dentro i sottoprogetti. Finora andavano importati
+  uno per uno, sapendo in anticipo quali esistono.
+
+  ```bash
+  ./deployer.sh --import-all /opt/www/<repo>
+  ```
+
+  Percorre il checkout, trova **ogni** config sotto una `tools/devops` (o le
+  varianti che accetta `--import`) a qualsiasi profondità, e la fonde in `.deps`
+  con la stessa regola di `--import`: i **passi** vengono dal progetto, i valori
+  che descrivono **questa macchina** (`TARGET_PATH`, `REPO_SSH_KEY`,
+  `NGINX_VHOST`…) restano quelli in uso. Durante la scansione salta
+  `node_modules`, `.git`, `vendor` e `target`.
+
+  Prende il percorso di un **checkout**, non un nome di progetto.
+
+  **Non pubblica.** Un deploy multiplo automatico lascerebbe uno stato misto al
+  primo fallimento — alcuni progetti pubblicati, altri no — e il rollback è
+  per-progetto. Le config arrivano, l'operatore decide cosa pubblicare; il
+  comando chiude elencando `--list`, `--check` e il `--dry-run` per progetto.
+
+  Due config con lo **stesso nome** nella stessa repo vengono saltate con un
+  avviso: importarle entrambe farebbe vincere una in silenzio. Un progetto che
+  espone sia `.dep` sia `.ddep` viene invece importato in entrambe le forme — è
+  legittimo, e al deploy lo strumento chiederà `--bare`/`--docker`.
+
+  Nel giro: la fusione di `--import` è stata estratta in `merge_one_config()`,
+  condivisa dai due comandi, così la regola non può divergere fra loro.
+
 - **3.3.0** — nuovo **[docs/tools-specs.md](docs/tools-specs.md)**: manuale per
   sviluppare `postdeploy` e `testenv`.
 

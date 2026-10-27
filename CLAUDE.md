@@ -113,6 +113,11 @@ Punti da conoscere prima di toccare qualcosa:
   già scritte restano leggibili e `state_prev_commit` (che legge `$2`) non si
   rompe. `CONF_REVISION` è opzionale e traccia la revisione della config, non la
   compatibilità.
+- **`--import-all` scansiona un monorepo.** Prende il percorso di un *checkout*
+  (non un nome di progetto), quindi dispatcha **prima** della risoluzione della
+  config. Importa ma **non pubblica**: un deploy multiplo automatico lascerebbe
+  uno stato misto al primo fallimento. La fusione è in `merge_one_config()`,
+  condivisa con `--import`: non duplicarla.
 - **`--import` fonde, non copia.** La config del progetto porta i *passi*
   (`STACK`, `POST_INSTALL`, `VERIFY`…), quella in `CONF_DIR` conserva i valori
   della *macchina* (`TARGET_PATH`, `REPO_SSH_KEY`, `NGINX_VHOST`…). L'elenco da

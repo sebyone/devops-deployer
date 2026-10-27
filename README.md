@@ -1,7 +1,7 @@
 # devops-deployer
 
 > **Sebyone S.r.l.** — <https://sebyone.it> · proprietary, © 2026 Sebyone S.r.l.
-> Version **3.3.0** · Author: Paolo Lo Giacco <p.logiacco@sebyone.it>
+> Version **3.4.0** · Author: Paolo Lo Giacco <p.logiacco@sebyone.it>
 
 Strumento di deploy parametrico per gli ambienti di **test, stage e locale**: un
 solo script bash pubblica molti progetti, prendendo il codice dalla loro
@@ -128,6 +128,15 @@ a quella in uso senza perdere i valori di questa macchina:
 sudo ./deployer.sh progetto --import      # dal checkout già sul server
 ```
 
+Se la repo espone **più progetti**, ciascuno con la propria `tools/devops` (anche
+nei sottoprogetti), importali tutti in un colpo:
+
+```bash
+sudo ./deployer.sh --import-all /opt/www/monorepo
+```
+
+Non pubblica: le config arrivano, poi decidi tu cosa pubblicare.
+
 L'import prende dal progetto i **passi** del deploy (`STACK`, `POST_INSTALL`,
 `VERIFY`, `CONF_REVISION`) e conserva ciò che descrive **questa macchina**:
 `TARGET_PATH`, `TARGET_USER`/`GROUP`, `REPO_SSH_KEY`, `NGINX_VHOST`, `SITE_URL`
@@ -171,6 +180,7 @@ CONF_REVISION="3"              # revisione di questo file
 | `./deployer.sh <progetto> --list-db` | Elenca i set `db:` dichiarati dalla config |
 | `./deployer.sh --new` | **Crea una configurazione** da zero, interattivo |
 | `./deployer.sh <progetto> --import` | **Importa** la config versionata nel progetto, conservando i valori di questa macchina |
+| `./deployer.sh --import-all <checkout>` | Importa **tutte** le config che una repo espone (monorepo multi-progetto) |
 | `./deployer.sh --list` | Progetti configurati, con la loro modalità |
 | `./deployer.sh --update` | Aggiorna lo script, poi verifica le config |
 | `./deployer.sh --check` | Verifica le config contro la versione installata |

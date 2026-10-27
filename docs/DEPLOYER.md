@@ -3,7 +3,7 @@
 > **Sebyone S.r.l.** — <https://sebyone.it>
 > Parametric deploy tool per ambienti di test/stage/locale — bare-metal
 > (nginx/systemd) e Docker Compose
-> Version **3.3.0** · Author: Paolo Lo Giacco <p.logiacco@sebyone.it>
+> Version **3.4.0** · Author: Paolo Lo Giacco <p.logiacco@sebyone.it>
 > © 2026 Sebyone S.r.l. — proprietary, all rights reserved.
 
 Un solo script pubblica quanti progetti vuoi, in due modalità, sugli ambienti di
@@ -50,14 +50,15 @@ Installazione: **[INSTALL.md](../INSTALL.md)** · versioni:
 1. [Uso](#uso)
 2. [`--new` — creare una configurazione](#--new--creare-una-configurazione)
 3. [`--import` — importare la config dal progetto](#--import--importare-la-config-dal-progetto)
-4. [`--init` — primo checkout locale](#--init--primo-checkout-locale)
-5. [Passi del deploy](#passi-del-deploy)
-6. [Rollback](#rollback)
-7. [`--update` — aggiornare lo strumento](#--update--aggiornare-lo-strumento)
-8. [File di configurazione](#file-di-configurazione)
-9. [`POST_INSTALL` / `POST_UP`, `VERIFY`, `HTTP_CHECK`, directory](#post_install--post_up--comandi-di-provisioning)
-10. [`STACK` — profili di deploy](#stack--profili-di-deploy-modalità-bare)
-11. [Note operative](#note-operative)
+4. [`--import-all` — monorepo con più progetti](#--import-all--monorepo-con-più-progetti)
+5. [`--init` — primo checkout locale](#--init--primo-checkout-locale)
+6. [Passi del deploy](#passi-del-deploy)
+7. [Rollback](#rollback)
+8. [`--update` — aggiornare lo strumento](#--update--aggiornare-lo-strumento)
+9. [File di configurazione](#file-di-configurazione)
+10. [`POST_INSTALL` / `POST_UP`, `VERIFY`, `HTTP_CHECK`, directory](#post_install--post_up--comandi-di-provisioning)
+11. [`STACK` — profili di deploy](#stack--profili-di-deploy-modalità-bare)
+12. [Note operative](#note-operative)
 
 **Parte II — Rendere compatibile un progetto**
 
@@ -95,6 +96,7 @@ Installazione: **[INSTALL.md](../INSTALL.md)** · versioni:
 | `--list-db` | entrambe | elenca i set `db:` dichiarati dalla config ([sotto](#set-db-con-label)) |
 | `--new` | — | crea una configurazione da zero, interattivo ([sotto](#--new--creare-una-configurazione)) |
 | `--import` | entrambe | importa la config versionata nel progetto ([sotto](#--import--importare-la-config-dal-progetto)) |
+| `--import-all` | — | importa **tutte** le config che una repo espone ([sotto](#--import-all--monorepo-con-pi%C3%B9-progetti)) |
 | `--no-git` | entrambe | pubblica il codice già su disco, senza fetch |
 | `--rollback` | entrambe | ripubblica il commit del **deploy precedente** (vedi `--history`) |
 | `--no-rollback` | entrambe | in caso di errore lascia l'albero alla versione fallita invece di ripristinarlo |
@@ -184,6 +186,71 @@ sia già clonato (`--init` o un deploy precedente).
 La versione precedente resta come `.bak`, e **la copia nel progetto non viene
 toccata**: è versionata col codice, ed è la fonte. Con `--dry-run` mostra cosa
 farebbe senza scrivere.
+
+---
+
+## `--import-all` — monorepo con più progetti
+
+```bash
+./deployer.sh --import-all /opt/www/<repo>
+```
+
+Una repository può portare **più progetti pubblicabili**, ciascuno con la propria
+`tools/devops` — in radice e dentro i sottoprogetti:
+
+```
+repo/
+├── tools/devops/.deps/app.dep
+├── web/app/tools/devops/.deps/app-web.dep
+├── mobile/tools/devops/.deps/app-mobile.dep
+└── extra/portal/tools/devops/.deps/app-portal.dep
+```
+
+`--import-all` percorre il checkout, trova **ogni** config sotto una
+`tools/devops` (o le varianti che accetta `--import`), a qualsiasi profondità, e
+la fonde in `.deps` con la stessa regola: i **passi** vengono dal progetto, i
+valori che descrivono **questa macchina** restano quelli in uso.
+
+Prende il percorso di un **checkout**, non un nome di progetto. Durante la
+scansione salta `node_modules`, `.git`, `vendor` e `target`.
+
+```
+=== IMPORT-ALL from /opt/www/digidoc ===
+Scanning for project configs under tools/devops/…
+Found 5 config(s):
+  ddmobile/tools/devops/.deps/digidoc-mobile.dep
+  extra/portal/tools/devops/.deps/digidoc-portal.dep
+  tools/devops/.deps/digidoc.ddep
+  tools/devops/.deps/digidoc.dep
+  web/app/tools/devops/.deps/digidoc-app.dep
+
+web/app/tools/devops/.deps/digidoc-app.dep  ->  digidoc-app (bare)
+  kept from the config in use: TARGET_PATH TARGET_USER REPO_SSH_KEY
+  incoming CONF_REVISION: 2
+  backup: digidoc-app.dep.bak
+  imported into /opt/deployer/.deps/digidoc-app.dep (mode 600)
+
+=== Import-all: 5 imported, 0 skipped, 0 failed ===
+```
+
+**Non pubblica.** Un deploy multiplo automatico lascerebbe uno stato misto al
+primo fallimento — alcuni progetti pubblicati, altri no — e il rollback è
+per-progetto. Le config arrivano, poi decidi tu cosa pubblicare:
+
+```bash
+./deployer.sh --list                  # i progetti ora configurati
+./deployer.sh --check                 # sono compatibili con questa versione?
+sudo ./deployer.sh <progetto> --dry-run
+```
+
+Un progetto che espone **sia** `.dep` sia `.ddep` viene importato in entrambe le
+forme: è legittimo, ma al deploy lo strumento chiederà `--bare` o `--docker`
+([modalità ambigua](#file-di-configurazione)). Due config con lo **stesso nome**
+nella stessa repo vengono invece saltate con un avviso: importarle entrambe
+farebbe vincere una in silenzio.
+
+Con `--dry-run` elenca cosa farebbe senza scrivere. Esce `1` se almeno un import
+fallisce, o se la repo non espone nessuna config.
 
 ---
 

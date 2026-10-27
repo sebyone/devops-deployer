@@ -1,6 +1,6 @@
 # AI-facing.md — istruzioni per agenti AI
 
-> **Sebyone S.r.l.** — `deployer.sh` v3.3.0 · © 2026 Sebyone S.r.l.
+> **Sebyone S.r.l.** — `deployer.sh` v3.4.0 · © 2026 Sebyone S.r.l.
 > Riferimento umano: [docs/DEPLOYER.md](docs/DEPLOYER.md) · installazione:
 > [INSTALL.md](INSTALL.md)
 

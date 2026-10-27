@@ -7,7 +7,7 @@ set -euo pipefail
 #  — bare-metal (nginx/systemd) and Docker Compose
 # -----------------------------------------------------------------------------
 #  File     : deployer.sh
-#  Version  : 3.3.0
+#  Version  : 3.4.0
 #  Author   : Paolo Lo Giacco <p.logiacco@sebyone.it>
 #  License  : proprietary — © 2026 Sebyone S.r.l. All rights reserved.
 # -----------------------------------------------------------------------------
@@ -43,7 +43,7 @@ set -euo pipefail
 #  it is hidden from a plain `ls` — use `ls -a`.)
 # =============================================================================
 
-DEPLOYER_VERSION="3.3.0"
+DEPLOYER_VERSION="3.4.0"
 
 # Canonical source of the tool: --update fetches this file and replaces itself.
 # The path carries the target platform (linux/debian): the tool is built and
@@ -269,6 +269,59 @@ new_config() {
 # the project's file is the base, and the server-specific values already in use
 # are carried over — otherwise every import would wipe them and the next deploy
 # would run against the wrong paths.
+conf_declared_revision() {   # $1 = config file; read WITHOUT sourcing it
+  sed -n 's/^[[:space:]]*CONF_REVISION[[:space:]]*=[[:space:]]*"\{0,1\}\([^"#[:space:]]*\)"\{0,1\}.*/\1/p' "$1" | head -n1
+}
+
+# Merge ONE project config into CONF_DIR. $1 = source file, $2 = mode of that
+# file ("bare"/"docker"), $3 = destination. Shared by --import and --import-all:
+# the merge rule must not drift between the two.
+#
+# The project's file supplies the deploy STEPS; the values that describe THIS
+# machine are carried over from the config already in use, or an import would
+# point the deploy at paths taken from someone else's server.
+merge_one_config() {   # src mode dst  -> 0 written, 1 failed
+  local src="$1" mode="$2" dst="$3"
+  local -a keep
+  if [[ "$mode" == "bare" ]]; then
+    keep=(TARGET_PATH TARGET_USER TARGET_GROUP REPO_SSH_KEY NGINX_VHOST SITE_URL)
+  else
+    keep=(PROJECT_ROOT ENV_FILE REPO_SSH_KEY DOCKER_NETWORK SITE_URL)
+  fi
+
+  local k cur out kept=""
+  out="$(cat "$src")" || { err "cannot read $src"; return 1; }
+  for k in "${keep[@]}"; do
+    cur="$(sed -n "s/^[[:space:]]*$k[[:space:]]*=[[:space:]]*\(.*\)$/\1/p" "$dst" 2>/dev/null | head -n1)"
+    [[ -n "$cur" ]] || continue
+    if grep -qE "^[[:space:]]*$k[[:space:]]*=" <<<"$out"; then
+      out="$(sed "s|^[[:space:]]*$k[[:space:]]*=.*|$k=$cur|" <<<"$out")"
+    else
+      out="$out"$'
+'"$k=$cur"
+    fi
+    kept="$kept $k"
+  done
+  [[ -n "$kept" ]] && log "  kept from the config in use:$kept"
+
+  local rev; rev="$(conf_declared_revision "$src")"
+  [[ -n "$rev" ]] && log "  incoming CONF_REVISION: $rev"
+
+  if [[ "$DRY_RUN" == "yes" ]]; then
+    log "  (dry-run) would write $dst"
+    return 0
+  fi
+  if [[ -e "$dst" ]]; then
+    cp -p "$dst" "$dst.bak" || { err "cannot back up $dst"; return 1; }
+    log "  backup: $(basename "$dst").bak"
+  fi
+  printf '%s
+' "$out" >"$dst" || { err "cannot write $dst"; return 1; }
+  chmod 600 "$dst" 2>/dev/null || true
+  log "  imported into $dst (mode 600)"
+  return 0
+}
+
 import_config() {
   local src="" dst="$CONF_DIR/$PROJECT.${CONF_FILE##*.}"
   local ext="${CONF_FILE##*.}" d
@@ -282,47 +335,103 @@ import_config() {
 
   log "Source     : ${src#"$REPO_DIR"/}  (in the project)"
   log "Destination: $dst  (used by this deployer)"
-
-  # Values that describe THIS machine, not the project: keep what is in use.
-  local -a keep
-  if [[ "$MODE" == "bare" ]]; then
-    keep=(TARGET_PATH TARGET_USER TARGET_GROUP REPO_SSH_KEY NGINX_VHOST SITE_URL)
-  else
-    keep=(PROJECT_ROOT ENV_FILE REPO_SSH_KEY DOCKER_NETWORK SITE_URL)
-  fi
-
-  local k cur out kept="" changed=""
-  out="$(cat "$src")" || die "cannot read $src"
-  for k in "${keep[@]}"; do
-    cur="$(sed -n "s/^[[:space:]]*$k[[:space:]]*=[[:space:]]*\(.*\)$/\1/p" "$dst" 2>/dev/null | head -n1)"
-    [[ -n "$cur" ]] || continue
-    if grep -qE "^[[:space:]]*$k[[:space:]]*=" <<<"$out"; then
-      out="$(sed "s|^[[:space:]]*$k[[:space:]]*=.*|$k=$cur|" <<<"$out")"
-    else
-      out="$out"$'\n'"$k=$cur"
-    fi
-    kept="$kept $k"
-  done
-
-  [[ -n "$kept" ]] && log "Kept from the current config:$kept"
-  changed="$(conf_declared_revision "$src")"
-  [[ -n "$changed" ]] && log "Incoming CONF_REVISION: $changed"
-
-  if [[ "$DRY_RUN" == "yes" ]]; then
-    log "(dry-run) would write $dst"
-    return 0
-  fi
-
-  if [[ -e "$dst" ]]; then
-    cp -p "$dst" "$dst.bak" || die "cannot back up $dst"
-    log "Backup: $dst.bak"
-  fi
-  printf '%s\n' "$out" >"$dst" || die "cannot write $dst"
-  chmod 600 "$dst" 2>/dev/null || true
-  log "Imported into $dst (mode 600)"
+  merge_one_config "$src" "$MODE" "$dst" || exit 1
   log "The project's copy is untouched: it stays versioned with the code."
   echo
   log "Review it, then: $0 $PROJECT --dry-run"
+  return 0
+}
+
+# ── --import-all: a monorepo exposes several projects ─────────────────────────
+# A repository can carry more than one deployable project, each with its own
+# tools/devops/.deps — in the root AND inside sub-projects:
+#
+#     repo/tools/devops/.deps/app.dep
+#     repo/web/app/tools/devops/.deps/app-web.dep
+#     repo/mobile/tools/devops/.deps/app-mobile.dep
+#
+# --import-all walks the checkout, finds every config under a tools/devops
+# (or the same variants --import accepts) and merges each one into CONF_DIR,
+# with the same rule: the project supplies the steps, the config in use keeps
+# the values that describe this machine.
+#
+# It does NOT deploy. Publishing several projects in a row would leave a mixed
+# state on the first failure — some live, some not — and the rollback is
+# per-project. The configs land, the operator decides what to publish.
+import_all() {   # $1 = checkout to scan
+  local root="$1"
+  [[ -n "$root" ]] || die "--import-all needs the path of a checkout.
+  Fix: $0 --import-all /opt/www/<progetto>"
+  [[ -d "$root" ]] || die "not a directory: $root"
+
+  log "=== IMPORT-ALL from $root ==="
+  log "Scanning for project configs under tools/devops/…"
+
+  # -prune on the usual noise: a node_modules can hold thousands of entries and
+  # nothing deployable.
+  local -a found=()
+  while IFS= read -r f; do
+    [[ -n "$f" ]] && found+=("$f")
+  done < <(find "$root" \
+             \( -name node_modules -o -name .git -o -name vendor -o -name target \) -prune -o \
+             \( -path "*/tools/devops/.deps/*" -o -path "*/tools/devops/deps/*" \
+                -o -path "*/tools/.deps/*"     -o -path "*/tools/deps/*" \) \
+             \( -name "*.dep" -o -name "*.ddep" \) -print 2>/dev/null | sort)
+
+  if [[ ${#found[@]} -eq 0 ]]; then
+    err "no project config found under $root"
+    err "  Looked for *.dep / *.ddep in: tools/devops/.deps, tools/devops/deps,"
+    err "  tools/.deps, tools/deps — at any depth."
+    err "  Fix: clone the project first, or add the configs to it."
+    return 1
+  fi
+
+  log "Found ${#found[@]} config(s):"
+  local f
+  for f in "${found[@]}"; do log "  ${f#"$root"/}"; done
+  echo
+
+  mkdir -p "$CONF_DIR" 2>/dev/null || die "cannot create $CONF_DIR"
+
+  local name ext mode dst done_n=0 skip_n=0 fail_n=0
+  local -a seen=()
+  for f in "${found[@]}"; do
+    name="$(basename "$f")"; ext="${name##*.}"; name="${name%.*}"
+    [[ "$name" == "example" ]] && continue
+    case "$ext" in
+      ddep) mode="docker" ;;
+      *)    mode="bare" ;;
+    esac
+    dst="$CONF_DIR/$name.$ext"
+
+    log "${f#"$root"/}  ->  $name ($mode)"
+
+    # Same name twice in the repo: importing both would make one silently win.
+    if [[ " ${seen[*]:-} " == *" $name.$ext "* ]]; then
+      err "  duplicate $name.$ext in this repository — skipped."
+      err "  Fix: keep one copy, or rename the project."
+      skip_n=$((skip_n + 1)); continue
+    fi
+    seen+=("$name.$ext")
+
+    if merge_one_config "$f" "$mode" "$dst"; then
+      done_n=$((done_n + 1))
+    else
+      fail_n=$((fail_n + 1))
+    fi
+    echo
+  done
+
+  log "=== Import-all: $done_n imported, $skip_n skipped, $fail_n failed ==="
+  # A project carrying both .dep and .ddep is legitimate here — both get
+  # imported — but a deploy will then ask for --bare / --docker.
+  log "The project's copies are untouched: they stay versioned with the code."
+  echo
+  log "Next:"
+  log "  $0 --list                  # the projects now configured"
+  log "  $0 --check                 # are they compatible with this version?"
+  log "  $0 <project> --dry-run     # then publish them one at a time"
+  [[ "$fail_n" -gt 0 ]] && return 1
   return 0
 }
 
@@ -431,8 +540,10 @@ usage() {
 Usage: $0 <project> [options]
        $0 --update | --check | --list | --help | --version
        $0 <project> --list-db | --new | --import
+       $0 --import-all <checkout>
   loads config from: $CONF_DIR/<project>.dep (bare) or .ddep (docker)
-  commands: --new --import --init --rollback --history --list-db --check --update
+  commands: --new --import --import-all --init --rollback --history --list-db
+            --check --update
   options: --bare --docker --no-db --db:<label> --no-git --no-build --no-rollback
            --dry-run
            (run '$0 --help' for the full description)
@@ -471,6 +582,7 @@ USAGE
   $0 <project> --list-db        list the DB sets the config declares
   $0 [<project>] --new          write a first config, asking for what it needs
   $0 <project> --import         take the config the project versions with its code
+  $0 --import-all <checkout>    import EVERY project config a repository exposes
   $0 --update                   update this script, then check the configs
   $0 --check                    check the configs against this version
   $0 --list                     list the projects that have a config in .deps
@@ -636,6 +748,20 @@ CONFIGURATION
   use, so an import does not point the deploy at the wrong paths. The previous
   file is kept as .bak, and the project's copy is left untouched.
 
+  '--import-all <checkout>' does the same for EVERY config a repository exposes,
+  at any depth — a monorepo can carry one project per sub-directory, each with
+  its own tools/devops:
+
+      repo/tools/devops/.deps/app.dep
+      repo/web/app/tools/devops/.deps/app-web.dep
+      repo/mobile/tools/devops/.deps/app-mobile.dep
+
+  It takes the path of a CHECKOUT, not a project name, and skips node_modules,
+  .git, vendor and target while scanning. Same merge rule, one config at a time.
+  It does NOT deploy: publishing several projects in a row would leave a mixed
+  state on the first failure, and the rollback is per-project. The configs land,
+  you decide what to publish.
+
   A config may declare the oldest tool it works with, and its own revision:
     MIN_DEPLOYER_VERSION="2.2.0"   compatibility with THIS script
     CONF_REVISION="3"              revision of the config file itself
@@ -677,6 +803,7 @@ EXAMPLES
   $0 shareforces --list-db            # which DB sets this config declares
   $0 --new                            # start a config from scratch (interactive)
   sudo $0 shareforces --import        # take the config versioned in the project
+  sudo $0 --import-all /opt/www/mono  # every project a monorepo exposes
   sudo $0 shareforces --dry-run       # show what it would do
   sudo $0 myapp --no-build            # docker: restart without rebuilding
   sudo $0 shareforces --history       # what was deployed, and when
@@ -886,6 +1013,7 @@ for arg in "$@"; do
     --list-db)    ACTION="list-db" ;;
     --new)        ACTION="new" ;;
     --import)     ACTION="import" ;;
+    --import-all) ACTION="import-all" ;;
     --list)       list_projects_stdout; exit 0 ;;
     --no-db)      SKIP_DB="yes" ;;
     --db:*)       _lbl="${arg#--db:}"
@@ -914,6 +1042,13 @@ done
 if [[ "$ACTION" == "update" ]]; then
   self_update
   exit 0
+fi
+
+# --import-all takes the path of a checkout, not a project name: it runs before
+# the config lookup, which would otherwise try to resolve that path as a project.
+if [[ "$ACTION" == "import-all" ]]; then
+  import_all "$PROJECT"
+  exit $?
 fi
 
 # --new writes a config that does not exist yet, so it must run BEFORE the
@@ -1498,9 +1633,6 @@ check_project_conf_revision() {
   return 0
 }
 
-conf_declared_revision() {   # $1 = config file; read WITHOUT sourcing it
-  sed -n 's/^[[:space:]]*CONF_REVISION[[:space:]]*=[[:space:]]*"\{0,1\}\([^"#[:space:]]*\)"\{0,1\}.*/\1/p' "$1" | head -n1
-}
 
 current_commit() {
   git -C "$REPO_DIR" rev-parse --short HEAD 2>/dev/null || echo "unknown"
