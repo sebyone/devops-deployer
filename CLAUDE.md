@@ -102,7 +102,9 @@ Punti da conoscere prima di toccare qualcosa:
   viene registrato. Le **migrazioni non vengono annullate**: è il progetto a
   dichiararle in `ROLLBACK_CMDS`.
 - **`ACTION` decide il ramo finale**: `deploy` (default), `rollback`, `init`,
-  `update`, `check`, `list-db`, `new`, `import`. `new` dispatcha **prima** della
+  `checkout`, `update`, `check`, `list-db`, `new`, `import`, `import-all`.
+  `checkout` aggiorna l'albero e si ferma: come `init` **non** chiama
+  `state_record` e non innesca rollback — non c'è stato a metà da annullare. `new` dispatcha **prima** della
   risoluzione della config (scrive un file che non esiste ancora); `import` e
   `list-db` **dopo** (servono `REPO_DIR` e `MODE`). `init` e `update` escono prima di `deploy_bare`/`deploy_docker`; un
   comando nuovo che non è un deploy si aggiunge lì, non dentro i due rami. `init`

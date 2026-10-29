@@ -15,6 +15,35 @@ sotto [Storico 1.x](#storico-1x--bare-deploysh).
 
 ## Versioni
 
+- **3.5.0** — nuovo **`--checkout`**: aggiorna il codice e si ferma.
+
+  `--init` clona soltanto quando l'albero **manca**: su un checkout esistente
+  segnala e non fa nulla. Mancava quindi il modo di portare un albero già
+  presente alla punta di `BRANCH` senza pubblicare.
+
+  ```bash
+  ./deployer.sh <progetto> --checkout
+  ```
+
+  | Comando | Albero assente | Albero già presente |
+  |---|---|---|
+  | `--init` | clona | **non fa nulla**, lo segnala |
+  | `--checkout` | clona | **aggiorna** alla punta di `BRANCH` |
+
+  Fa `fetch` + `reset --hard` passando dallo stesso `git_checkout()` del deploy,
+  così il risultato è identico a quello che un deploy avrebbe messo su disco — e
+  poi si ferma: niente composer, virtualenv, `POST_INSTALL`, migrazioni o reload
+  di nginx.
+
+  Serve a preparare il codice prima di una finestra di manutenzione, a guardare
+  cosa sta per essere pubblicato, o a riallineare un albero modificato a mano.
+  Per pubblicare quello che ha portato giù: `./deployer.sh <progetto> --no-git`.
+
+  Come `--init`, **non viene registrato nello storico** e **non innesca
+  rollback**: non è stato costruito né migrato nulla, quindi non c'è uno stato a
+  metà da annullare e `--rollback` non deve considerarlo un bersaglio. Rispetta
+  `--dry-run`.
+
 - **3.4.0** — nuovo **`--import-all`**: importa tutte le config che una repository
   espone.
 

@@ -1,7 +1,7 @@
 # devops-deployer
 
 > **Sebyone S.r.l.** — <https://sebyone.it> · proprietary, © 2026 Sebyone S.r.l.
-> Version **3.4.0** · Author: Paolo Lo Giacco <p.logiacco@sebyone.it>
+> Version **3.5.0** · Author: Paolo Lo Giacco <p.logiacco@sebyone.it>
 
 Strumento di deploy parametrico per gli ambienti di **test, stage e locale**: un
 solo script bash pubblica molti progetti, prendendo il codice dalla loro
@@ -143,6 +143,17 @@ L'import prende dal progetto i **passi** del deploy (`STACK`, `POST_INSTALL`,
 (in docker: `PROJECT_ROOT`, `ENV_FILE`, `DOCKER_NETWORK`). Tiene un `.bak` e
 lascia intatta la copia nel progetto.
 
+Per aggiornare **solo il codice**, senza build né migrazioni — es. per preparare
+una finestra di manutenzione:
+
+```bash
+sudo ./deployer.sh progetto --checkout    # porta l'albero alla punta di BRANCH
+sudo ./deployer.sh progetto --no-git      # poi pubblica quello che c'è su disco
+```
+
+`--init` clona solo se l'albero manca; `--checkout` aggiorna anche quello
+esistente. Nessuno dei due viene registrato nello storico.
+
 Se qualcosa va storto:
 
 ```bash
@@ -175,6 +186,7 @@ CONF_REVISION="3"              # revisione di questo file
 |---|---|
 | `./deployer.sh <progetto>` | Pubblica il progetto |
 | `./deployer.sh <progetto> --init` | **Primo checkout**: clona la repo e si ferma, senza eseguire nulla |
+| `./deployer.sh <progetto> --checkout` | **Aggiorna il codice e basta**: porta l'albero alla punta di `BRANCH`, non pubblica |
 | `./deployer.sh <progetto> --rollback` | Ripubblica il commit del **deploy precedente** |
 | `./deployer.sh <progetto> --history` | Deploy registrati e target di `--rollback` |
 | `./deployer.sh <progetto> --list-db` | Elenca i set `db:` dichiarati dalla config |

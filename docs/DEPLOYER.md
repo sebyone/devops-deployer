@@ -3,7 +3,7 @@
 > **Sebyone S.r.l.** — <https://sebyone.it>
 > Parametric deploy tool per ambienti di test/stage/locale — bare-metal
 > (nginx/systemd) e Docker Compose
-> Version **3.4.0** · Author: Paolo Lo Giacco <p.logiacco@sebyone.it>
+> Version **3.5.0** · Author: Paolo Lo Giacco <p.logiacco@sebyone.it>
 > © 2026 Sebyone S.r.l. — proprietary, all rights reserved.
 
 Un solo script pubblica quanti progetti vuoi, in due modalità, sugli ambienti di
@@ -51,14 +51,15 @@ Installazione: **[INSTALL.md](../INSTALL.md)** · versioni:
 2. [`--new` — creare una configurazione](#--new--creare-una-configurazione)
 3. [`--import` — importare la config dal progetto](#--import--importare-la-config-dal-progetto)
 4. [`--import-all` — monorepo con più progetti](#--import-all--monorepo-con-più-progetti)
-5. [`--init` — primo checkout locale](#--init--primo-checkout-locale)
-6. [Passi del deploy](#passi-del-deploy)
-7. [Rollback](#rollback)
-8. [`--update` — aggiornare lo strumento](#--update--aggiornare-lo-strumento)
-9. [File di configurazione](#file-di-configurazione)
-10. [`POST_INSTALL` / `POST_UP`, `VERIFY`, `HTTP_CHECK`, directory](#post_install--post_up--comandi-di-provisioning)
-11. [`STACK` — profili di deploy](#stack--profili-di-deploy-modalità-bare)
-12. [Note operative](#note-operative)
+5. [`--checkout` — aggiornare il codice e basta](#--checkout--aggiornare-il-codice-e-basta)
+6. [`--init` — primo checkout locale](#--init--primo-checkout-locale)
+7. [Passi del deploy](#passi-del-deploy)
+8. [Rollback](#rollback)
+9. [`--update` — aggiornare lo strumento](#--update--aggiornare-lo-strumento)
+10. [File di configurazione](#file-di-configurazione)
+11. [`POST_INSTALL` / `POST_UP`, `VERIFY`, `HTTP_CHECK`, directory](#post_install--post_up--comandi-di-provisioning)
+12. [`STACK` — profili di deploy](#stack--profili-di-deploy-modalità-bare)
+13. [Note operative](#note-operative)
 
 **Parte II — Rendere compatibile un progetto**
 
@@ -89,6 +90,7 @@ Installazione: **[INSTALL.md](../INSTALL.md)** · versioni:
 | Opzione | Modalità | Effetto |
 |---|---|---|
 | `--init` | entrambe | **primo checkout locale e nient'altro**: clona la repo e si ferma (vedi [sotto](#--init--primo-checkout-locale)) |
+| `--checkout` | entrambe | **aggiorna il codice e basta**: porta l'albero alla punta di `BRANCH` ([sotto](#--checkout--aggiornare-il-codice-e-basta)) |
 | `--bare` | entrambe | forza `<progetto>.dep` (bare); serve solo se esistono entrambe le config |
 | `--docker` | entrambe | forza `<progetto>.ddep` (docker); mutuamente esclusiva con `--bare` |
 | `--no-db` | entrambe | **aggiornamento di solo codice**: salta i comandi marcati `db:` in `POST_INSTALL`/`POST_UP` (migrazioni, seed), lasciando il database intatto |
@@ -251,6 +253,53 @@ farebbe vincere una in silenzio.
 
 Con `--dry-run` elenca cosa farebbe senza scrivere. Esce `1` se almeno un import
 fallisce, o se la repo non espone nessuna config.
+
+---
+
+## `--checkout` — aggiornare il codice e basta
+
+```bash
+./deployer.sh <progetto> --checkout
+```
+
+Porta l'albero di lavoro alla punta di `BRANCH` — `fetch` + `reset --hard`, lo
+stesso percorso di codice che usa un deploy — **e si ferma**: niente composer,
+virtualenv, `POST_INSTALL`, migrazioni o reload di nginx.
+
+**Differenza da `--init`**: `--init` clona solo quando l'albero **manca**, e su
+un checkout esistente non fa nulla. `--checkout` aggiorna quello esistente (e lo
+clona comunque se assente).
+
+| Comando | Albero assente | Albero già presente |
+|---|---|---|
+| `--init` | clona | **non fa nulla**, lo segnala |
+| `--checkout` | clona | **aggiorna** alla punta di `BRANCH` |
+
+Serve a preparare il codice prima di una finestra di manutenzione, a guardare
+cosa sta per essere pubblicato, o a riallineare un albero modificato a mano.
+
+```
+=== CHECKOUT of 'progetto' (bare) ===
+Currently at: 5d76e43 (branch main)
+Updated: 5d76e43 -> a3d1db1
+
+NOTHING was deployed: no composer, no virtualenv, no POST_INSTALL,
+  no migrations, no nginx reload — and nothing recorded in the history.
+Publish it with:
+  ./deployer.sh progetto --dry-run     # validate config and pre-flight
+  ./deployer.sh progetto --no-git      # deploy the code already on disk
+```
+
+**Non viene registrato nello storico** e **non innesca rollback** in caso di
+fallimento: non è stato costruito né migrato nulla, quindi non c'è uno stato a
+metà da annullare, e `--rollback` non deve considerarlo un bersaglio. Con
+`--dry-run` stampa i comandi git senza toccare l'albero.
+
+Per pubblicare ciò che ha portato giù, salta il fetch:
+
+```bash
+sudo ./deployer.sh progetto --no-git
+```
 
 ---
 

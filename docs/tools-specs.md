@@ -1,6 +1,6 @@
 # Sviluppare `postdeploy` e `testenv`
 
-> **Sebyone S.r.l.** — <https://sebyone.it> · `deployer.sh` v3.4.0
+> **Sebyone S.r.l.** — <https://sebyone.it> · `deployer.sh` v3.5.0
 > © 2026 Sebyone S.r.l. — proprietary, all rights reserved.
 > Contratto e regole generali: [DEPLOYER.md, Parte II](DEPLOYER.md#parte-ii--rendere-compatibile-un-progetto)
 

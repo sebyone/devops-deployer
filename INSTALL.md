@@ -1,6 +1,6 @@
 # Installazione — Linux
 
-> **Sebyone S.r.l.** — <https://sebyone.it> · `deployer.sh` v3.4.0
+> **Sebyone S.r.l.** — <https://sebyone.it> · `deployer.sh` v3.5.0
 > © 2026 Sebyone S.r.l. — proprietary, all rights reserved.
 > Guida completa: **[docs/DEPLOYER.md](docs/DEPLOYER.md)** · versioni:
 > **[CHANGELOG.md](CHANGELOG.md)**
@@ -51,7 +51,7 @@ sudo wget -O deployer.sh \
   https://raw.githubusercontent.com/sebyone/devops-deployer/main/linux/debian/deployer.sh
 sudo chmod +x deployer.sh
 
-./deployer.sh --version    # deployer.sh v3.4.0 — Sebyone S.r.l.
+./deployer.sh --version    # deployer.sh v3.5.0 — Sebyone S.r.l.
 ./deployer.sh --list       # nessun progetto configurato: è corretto
 ```
 
@@ -207,7 +207,7 @@ sudo DEPLOYER_UPDATE_URL="<raw-url-con-token>" ./deployer.sh --update
 > cd /opt/deployer
 > sudo wget -O deployer.sh \
 >   https://raw.githubusercontent.com/sebyone/devops-deployer/main/linux/debian/deployer.sh
-> sudo chmod +x deployer.sh && ./deployer.sh --version   # v3.4.0
+> sudo chmod +x deployer.sh && ./deployer.sh --version   # v3.5.0
 > sudo mv conf .deps
 > ./deployer.sh --list                                   # rielenca i progetti
 > ```

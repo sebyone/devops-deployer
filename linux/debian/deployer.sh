@@ -7,7 +7,7 @@ set -euo pipefail
 #  — bare-metal (nginx/systemd) and Docker Compose
 # -----------------------------------------------------------------------------
 #  File     : deployer.sh
-#  Version  : 3.4.0
+#  Version  : 3.5.0
 #  Author   : Paolo Lo Giacco <p.logiacco@sebyone.it>
 #  License  : proprietary — © 2026 Sebyone S.r.l. All rights reserved.
 # -----------------------------------------------------------------------------
@@ -43,7 +43,7 @@ set -euo pipefail
 #  it is hidden from a plain `ls` — use `ls -a`.)
 # =============================================================================
 
-DEPLOYER_VERSION="3.4.0"
+DEPLOYER_VERSION="3.5.0"
 
 # Canonical source of the tool: --update fetches this file and replaces itself.
 # The path carries the target platform (linux/debian): the tool is built and
@@ -539,11 +539,11 @@ usage() {
   cat >&2 <<EOF
 Usage: $0 <project> [options]
        $0 --update | --check | --list | --help | --version
-       $0 <project> --list-db | --new | --import
+       $0 <project> --list-db | --new | --import | --checkout
        $0 --import-all <checkout>
   loads config from: $CONF_DIR/<project>.dep (bare) or .ddep (docker)
-  commands: --new --import --import-all --init --rollback --history --list-db
-            --check --update
+  commands: --new --import --import-all --init --checkout --rollback --history
+            --list-db --check --update
   options: --bare --docker --no-db --db:<label> --no-git --no-build --no-rollback
            --dry-run
            (run '$0 --help' for the full description)
@@ -576,6 +576,7 @@ deployer.sh v$DEPLOYER_VERSION — Sebyone S.r.l.
 USAGE
   $0 <project> [options]        deploy a project
   $0 <project> --init           first local checkout: clone the repo, stop there
+  $0 <project> --checkout       update the code to the tip of BRANCH, stop there
                                 (see the --init section below)
   $0 <project> --rollback       go back to the previous successful deploy
   $0 <project> --history        show the recorded deploy history
@@ -670,6 +671,28 @@ DEPLOY STEPS
     # install vhost / systemd unit / .env
     $0 <project> --no-db       # first deploy, database untouched
     $0 <project>               # full deploy
+
+--checkout — UPDATE THE CODE, DEPLOY NOTHING
+  $0 <project> --checkout
+
+  Moves the working tree to the tip of BRANCH — fetch + reset --hard, the same
+  code path a deploy uses — and stops. No composer, no virtualenv, no
+  POST_INSTALL, no migrations, no nginx reload.
+
+  Where --init differs: --init clones only when the tree is MISSING and does
+  nothing on an existing checkout. --checkout updates an existing one (and
+  clones it too, if absent).
+
+  Useful to stage the code before a maintenance window, to look at what is about
+  to be published, or to re-align a tree someone edited by hand.
+
+  Nothing is recorded in the deploy history and no rollback is triggered on
+  failure: nothing was built or migrated, so there is no half-deployed state to
+  undo and --rollback must not treat it as a target. --dry-run prints the git
+  commands without touching the tree.
+
+  To publish what it brought down, skip the fetch:
+    $0 <project> --no-git
 
 STACKS (bare mode only — set STACK in the .dep)
   A stack is a PROFILE: it fills in the step toggles and the writable dirs for a
@@ -797,6 +820,7 @@ ENVIRONMENT
 
 EXAMPLES
   sudo $0 shareforces --init          # first checkout only: clone, then stop
+  sudo $0 shareforces --checkout      # update the code only, deploy nothing
   sudo $0 shareforces                 # full deploy (with migrations)
   sudo $0 shareforces --no-db         # code/assets only: does not touch the DB
   sudo $0 shareforces --db:seed       # of the DB commands, run only the 'seed' set
@@ -1024,6 +1048,7 @@ for arg in "$@"; do
     --no-build)   SKIP_BUILD="yes" ;;
     --rollback)   ACTION="rollback" ;;
     --init)       ACTION="init" ;;
+    --checkout)   ACTION="checkout" ;;
     --bare)       [[ "$FORCE_MODE" == "docker" ]] && die "--bare and --docker are mutually exclusive"
                   FORCE_MODE="bare" ;;
     --docker)     [[ "$FORCE_MODE" == "bare" ]] && die "--bare and --docker are mutually exclusive"
@@ -1509,6 +1534,56 @@ git_checkout() {   # $1 = ref to check out ("" = origin/$BRANCH)
 # clone, so the code can be inspected — and vhost/unit/.env put in place — before
 # anything is executed against it. Idempotent: an existing checkout is reported
 # and exits 0, so it is safe in a provisioning script that runs more than once.
+# ── --checkout: bring the code up to date, and nothing else ───────────────────
+# --init clones, but only when the tree is missing: on an existing checkout it
+# does nothing. --checkout is the other half — it moves an existing tree to the
+# tip of BRANCH (or clones it if absent) and stops there.
+#
+# Useful to stage the code before a maintenance window, to inspect what is about
+# to be published, or to re-align a tree that was edited by hand.
+#
+# Like --init, it is NOT recorded in the deploy history: nothing has been built
+# or migrated, so --rollback must not treat it as a target. And a failure here
+# triggers no rollback — there is no half-deployed state to undo.
+checkout_only() {
+  log "=== CHECKOUT of '$PROJECT' ($MODE) ==="
+
+  local before="unknown"
+  if [[ -d "$REPO_DIR/.git" ]]; then
+    before="$(current_commit)"
+    log "Currently at: $before (branch $(git -C "$REPO_DIR" rev-parse --abbrev-ref HEAD 2>/dev/null || echo '?'))"
+  else
+    [[ -n "$REPO_SSH_URL" ]] \
+      || die "$REPO_DIR is not a git repository and REPO_SSH_URL is not set in $CONF_FILE.
+  Fix: set REPO_SSH_URL, or run '$0 $PROJECT --init' first."
+    log "No checkout yet in $REPO_DIR — cloning"
+  fi
+
+  # Same code path the deploy uses, so the result is identical to what a deploy
+  # would have checked out.
+  git_checkout ""
+
+  if [[ "$DRY_RUN" == "yes" ]]; then
+    log "(dry-run) the working tree was not touched"
+    return 0
+  fi
+
+  local after; after="$(current_commit)"
+  if [[ "$before" == "$after" ]]; then
+    log "Already at $after — nothing changed"
+  else
+    log "Updated: $before -> $after"
+  fi
+
+  echo
+  log "NOTHING was deployed: no composer, no virtualenv, no POST_INSTALL,"
+  log "  no migrations, no nginx reload — and nothing recorded in the history."
+  log "Publish it with:"
+  log "  $0 $PROJECT --dry-run     # validate config and pre-flight"
+  log "  $0 $PROJECT --no-git      # deploy the code already on disk"
+  return 0
+}
+
 init_repo() {
   log "=== INIT of '$PROJECT' ($MODE) ==="
 
@@ -2459,6 +2534,14 @@ fi
 if [[ "$ACTION" == "init" ]]; then
   [[ "$DRY_RUN" == "yes" ]] && log "DRY RUN — no change will be made"
   init_repo
+  exit 0
+fi
+
+# --checkout moves the tree and stops: like --init it publishes nothing, so it
+# runs before the deploy branches and records no history.
+if [[ "$ACTION" == "checkout" ]]; then
+  [[ "$DRY_RUN" == "yes" ]] && log "DRY RUN — no change will be made"
+  checkout_only
   exit 0
 fi
 
