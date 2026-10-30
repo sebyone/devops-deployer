@@ -115,11 +115,18 @@ Punti da conoscere prima di toccare qualcosa:
   già scritte restano leggibili e `state_prev_commit` (che legge `$2`) non si
   rompe. `CONF_REVISION` è opzionale e traccia la revisione della config, non la
   compatibilità.
+- **`--env-refresh` non fa `source` degli `.env`.** Li legge riga per riga: un
+  `.env` contiene segreti e testo arbitrario, e sourcearlo lo eseguirebbe come
+  root. I valori si copiano verbatim (virgolette, spazi, `#` nel valore), il
+  risultato è mode 600. Non inserirlo fra i passi del deploy: riscriverebbe gli
+  `.env` a ogni pubblicazione.
 - **`--import-all` scansiona un monorepo.** Prende il percorso di un *checkout*
   (non un nome di progetto), quindi dispatcha **prima** della risoluzione della
   config. Importa ma **non pubblica**: un deploy multiplo automatico lascerebbe
   uno stato misto al primo fallimento. La fusione è in `merge_one_config()`,
-  condivisa con `--import`: non duplicarla.
+  condivisa con `--import`: non duplicarla. Prima di sovrascrivere scrive due
+  backup — uno datato che **si accumula** e il `.bak` semplice che punta
+  all'ultimo: un solo `.bak` verrebbe sovrascritto dall'import successivo.
 - **`--import` fonde, non copia.** La config del progetto porta i *passi*
   (`STACK`, `POST_INSTALL`, `VERIFY`…), quella in `CONF_DIR` conserva i valori
   della *macchina* (`TARGET_PATH`, `REPO_SSH_KEY`, `NGINX_VHOST`…). L'elenco da

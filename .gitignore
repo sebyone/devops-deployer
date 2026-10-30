@@ -11,3 +11,8 @@ linux/debian/.deps/*.ddep
 
 # Backup left behind by `deployer.sh --update`.
 linux/debian/deployer.sh.bak
+
+# Config backups written by --import / --import-all: the plain .bak points at
+# the most recent, the timestamped ones accumulate. The *.dep / *.ddep rules
+# above do not match these names.
+linux/debian/.deps/*.bak

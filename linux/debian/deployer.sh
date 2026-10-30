@@ -7,7 +7,7 @@ set -euo pipefail
 #  — bare-metal (nginx/systemd) and Docker Compose
 # -----------------------------------------------------------------------------
 #  File     : deployer.sh
-#  Version  : 3.5.0
+#  Version  : 3.6.2
 #  Author   : Paolo Lo Giacco <p.logiacco@sebyone.it>
 #  License  : proprietary — © 2026 Sebyone S.r.l. All rights reserved.
 # -----------------------------------------------------------------------------
@@ -43,7 +43,7 @@ set -euo pipefail
 #  it is hidden from a plain `ls` — use `ls -a`.)
 # =============================================================================
 
-DEPLOYER_VERSION="3.5.0"
+DEPLOYER_VERSION="3.6.2"
 
 # Canonical source of the tool: --update fetches this file and replaces itself.
 # The path carries the target platform (linux/debian): the tool is built and
@@ -311,9 +311,16 @@ merge_one_config() {   # src mode dst  -> 0 written, 1 failed
     log "  (dry-run) would write $dst"
     return 0
   fi
+  # Two backups on purpose. The timestamped one accumulates, so a series of
+  # imports stays recoverable — a plain .bak would be overwritten by the next
+  # import and only the last version would survive. The plain .bak is kept too,
+  # always pointing at the most recent, so anything that looks for that name
+  # (including muscle memory) still finds it.
   if [[ -e "$dst" ]]; then
-    cp -p "$dst" "$dst.bak" || { err "cannot back up $dst"; return 1; }
-    log "  backup: $(basename "$dst").bak"
+    local stamp; stamp="$(date +'%Y-%m-%dT%H-%M-%S')"
+    cp -p "$dst" "$dst.$stamp.bak" || { err "cannot back up $dst"; return 1; }
+    cp -p "$dst" "$dst.bak"        || { err "cannot back up $dst"; return 1; }
+    log "  backup: $(basename "$dst").$stamp.bak (and .bak)"
   fi
   printf '%s
 ' "$out" >"$dst" || { err "cannot write $dst"; return 1; }
@@ -539,11 +546,11 @@ usage() {
   cat >&2 <<EOF
 Usage: $0 <project> [options]
        $0 --update | --check | --list | --help | --version
-       $0 <project> --list-db | --new | --import | --checkout
+       $0 <project> --list-db | --new | --import | --checkout | --env-refresh
        $0 --import-all <checkout>
   loads config from: $CONF_DIR/<project>.dep (bare) or .ddep (docker)
-  commands: --new --import --import-all --init --checkout --rollback --history
-            --list-db --check --update
+  commands: --new --import --import-all --init --checkout --env-refresh
+            --rollback --history --list-db --check --update
   options: --bare --docker --no-db --db:<label> --no-git --no-build --no-rollback
            --dry-run
            (run '$0 --help' for the full description)
@@ -577,6 +584,7 @@ USAGE
   $0 <project> [options]        deploy a project
   $0 <project> --init           first local checkout: clone the repo, stop there
   $0 <project> --checkout       update the code to the tip of BRANCH, stop there
+  $0 <project> --env-refresh    rebuild the .env files from their examples
                                 (see the --init section below)
   $0 <project> --rollback       go back to the previous successful deploy
   $0 <project> --history        show the recorded deploy history
@@ -694,6 +702,36 @@ DEPLOY STEPS
   To publish what it brought down, skip the fetch:
     $0 <project> --no-git
 
+--env-refresh — REBUILD THE .env FILES FROM THEIR EXAMPLES
+  $0 <project> --env-refresh
+
+  When an example gains a key, every environment needs that key added by hand,
+  without losing the values already in use. This rebuilds each .env with the
+  STRUCTURE of its example — keys, order, comments — and the VALUES of the
+  existing .env.
+
+  Every example in the checkout is handled, so a monorepo is covered in one go:
+    .env-example  .env.example  *.env-example  *.env.example
+  Each .env is written next to its example, with the suffix removed.
+    repo/.env.example          ->  repo/.env
+    repo/backend/.env-example  ->  repo/backend/.env
+
+  Per key:
+    in both          the existing VALUE is kept, verbatim
+    only in example  the example's line is used (placeholder to fill in)
+    only in .env     DROPPED — the file matches the example. The key is named
+                     in the output and stays in the timestamped backup.
+
+  The files are read line by line and never sourced: an .env holds secrets and
+  sourcing it would execute it as root. Quoting, spaces and '#' inside a value
+  are preserved as written. A missing .env is created from the example.
+
+  Backups as for --import: a timestamped copy that accumulates, plus a plain
+  .bak. The result is written mode 600. --dry-run reports without writing.
+
+  It is NOT part of a deploy: it would rewrite the .env files on every publish.
+  Run it when an example changes, then deploy.
+
 STACKS (bare mode only — set STACK in the .dep)
   A stack is a PROFILE: it fills in the step toggles and the writable dirs for a
   class of project. Anything the config sets explicitly always wins, so a stack
@@ -768,8 +806,12 @@ CONFIGURATION
   project's file supplies the deploy STEPS; the values that describe THIS machine
   — TARGET_PATH, TARGET_USER/GROUP, REPO_SSH_KEY, NGINX_VHOST, SITE_URL (docker:
   PROJECT_ROOT, ENV_FILE, DOCKER_NETWORK) — are carried over from the config in
-  use, so an import does not point the deploy at the wrong paths. The previous
-  file is kept as .bak, and the project's copy is left untouched.
+  use, so an import does not point the deploy at the wrong paths. The project's
+  copy is left untouched.
+
+  Both commands back up before overwriting: a timestamped copy that accumulates
+  (<project>.dep.2026-10-31T09-14-22.bak), so a series of imports stays
+  recoverable, plus a plain .bak always pointing at the most recent one.
 
   '--import-all <checkout>' does the same for EVERY config a repository exposes,
   at any depth — a monorepo can carry one project per sub-directory, each with
@@ -821,6 +863,7 @@ ENVIRONMENT
 EXAMPLES
   sudo $0 shareforces --init          # first checkout only: clone, then stop
   sudo $0 shareforces --checkout      # update the code only, deploy nothing
+  sudo $0 shareforces --env-refresh   # add the new keys to the .env files
   sudo $0 shareforces                 # full deploy (with migrations)
   sudo $0 shareforces --no-db         # code/assets only: does not touch the DB
   sudo $0 shareforces --db:seed       # of the DB commands, run only the 'seed' set
@@ -1049,6 +1092,7 @@ for arg in "$@"; do
     --rollback)   ACTION="rollback" ;;
     --init)       ACTION="init" ;;
     --checkout)   ACTION="checkout" ;;
+    --env-refresh) ACTION="env-refresh" ;;
     --bare)       [[ "$FORCE_MODE" == "docker" ]] && die "--bare and --docker are mutually exclusive"
                   FORCE_MODE="bare" ;;
     --docker)     [[ "$FORCE_MODE" == "bare" ]] && die "--bare and --docker are mutually exclusive"
@@ -1545,6 +1589,129 @@ git_checkout() {   # $1 = ref to check out ("" = origin/$BRANCH)
 # Like --init, it is NOT recorded in the deploy history: nothing has been built
 # or migrated, so --rollback must not treat it as a target. And a failure here
 # triggers no rollback — there is no half-deployed state to undo.
+# ── --env-refresh: rebuild the .env files from their examples ─────────────────
+# When an example gains a key, every environment needs that key added — by hand,
+# everywhere, without dropping the values already in use. This rebuilds each
+# .env with the STRUCTURE of its example (keys, order, comments) and the VALUES
+# of the existing .env.
+#
+# The files are read line by line and never sourced: an .env holds secrets and
+# arbitrary text, and sourcing it would execute it as root. Values are copied
+# verbatim — quoting, spaces and '#' inside a value are preserved as written.
+
+# Echo the value of $2 in file $1, or fail. Only KEY=... lines count, so a '#'
+# comment mentioning a key is not mistaken for an assignment.
+env_value_of() {   # file key
+  local line
+  line="$(grep -m1 -E "^[[:space:]]*(export[[:space:]]+)?$2[[:space:]]*=" "$1" 2>/dev/null)" || return 1
+  [[ -n "$line" ]] || return 1
+  line="${line#"${line%%[![:space:]]*}"}"     # strip leading blanks
+  line="${line#export }"
+  line="${line#"${line%%[![:space:]]*}"}"
+  printf '%s' "${line#*=}"
+  return 0
+}
+
+# Rebuild ONE .env from ONE example. Echoes a one-line summary, returns 1 on
+# write failure.
+env_refresh_one() {   # example dst
+  local ex="$1" dst="$2"
+  local line key val kept=0 added=0 out=""
+  local -a new_keys=() dropped=()
+
+  while IFS= read -r line || [[ -n "$line" ]]; do
+    # Keep comments and blank lines exactly as the example has them: they are
+    # the documentation of the file.
+    if [[ ! "$line" =~ ^[[:space:]]*(export[[:space:]]+)?[A-Za-z_][A-Za-z0-9_]*[[:space:]]*= ]]; then
+      out="$out$line"$'\n'; continue
+    fi
+    key="${line#"${line%%[![:space:]]*}"}"; key="${key#export }"
+    key="${key%%=*}"; key="${key%"${key##*[![:space:]]}"}"
+    new_keys+=("$key")
+
+    if [[ -f "$dst" ]] && val="$(env_value_of "$dst" "$key")"; then
+      out="$out$key=$val"$'\n'; kept=$((kept + 1))
+    else
+      out="$out$line"$'\n'; added=$((added + 1))   # example's placeholder
+    fi
+  done <"$ex"
+
+  # Keys the old file had and the example no longer declares.
+  if [[ -f "$dst" ]]; then
+    while IFS= read -r line || [[ -n "$line" ]]; do
+      [[ "$line" =~ ^[[:space:]]*(export[[:space:]]+)?[A-Za-z_][A-Za-z0-9_]*[[:space:]]*= ]] || continue
+      key="${line#"${line%%[![:space:]]*}"}"; key="${key#export }"
+      key="${key%%=*}"; key="${key%"${key##*[![:space:]]}"}"
+      [[ " ${new_keys[*]} " == *" $key "* ]] || dropped+=("$key")
+    done <"$dst"
+  fi
+
+  log "  ${dst#"$REPO_DIR"/}  <-  ${ex#"$REPO_DIR"/}"
+  if [[ ! -f "$dst" ]]; then
+    log "    no .env yet: created from the example ($added key(s) to fill in)"
+  else
+    log "    $kept value(s) carried over, $added key(s) new (example's default)"
+  fi
+  if [[ ${#dropped[@]} -gt 0 ]]; then
+    err "    ${#dropped[@]} key(s) no longer in the example, DROPPED: ${dropped[*]}"
+    err "    They stay in the timestamped backup written below."
+  fi
+
+  if [[ "$DRY_RUN" == "yes" ]]; then
+    log "    (dry-run) would write $dst"
+    return 0
+  fi
+
+  if [[ -f "$dst" ]]; then
+    local stamp; stamp="$(date +'%Y-%m-%dT%H-%M-%S')"
+    cp -p "$dst" "$dst.$stamp.bak" || { err "cannot back up $dst"; return 1; }
+    cp -p "$dst" "$dst.bak"        || { err "cannot back up $dst"; return 1; }
+    log "    backup: $(basename "$dst").$stamp.bak (and .bak)"
+  fi
+  printf '%s' "$out" >"$dst" || { err "cannot write $dst"; return 1; }
+  # An .env holds secrets: never leave it world-readable.
+  chmod 600 "$dst" 2>/dev/null || true
+  log "    written (mode 600)"
+  return 0
+}
+
+env_refresh() {
+  log "=== ENV-REFRESH of '$PROJECT' ($MODE) ==="
+  [[ -d "$REPO_DIR" ]] || die "$REPO_DIR does not exist.
+  Fix: check out the project first ('$0 $PROJECT --init')."
+
+  local -a examples=()
+  local f
+  while IFS= read -r f; do
+    [[ -n "$f" ]] && examples+=("$f")
+  done < <(find "$REPO_DIR" \
+             \( -name node_modules -o -name .git -o -name vendor -o -name target \) -prune -o \
+             \( -name ".env-example" -o -name ".env.example" \
+                -o -name "*.env-example" -o -name "*.env.example" \) -print 2>/dev/null | sort)
+
+  if [[ ${#examples[@]} -eq 0 ]]; then
+    err "no .env example found under $REPO_DIR"
+    err "  Looked for: .env-example, .env.example, *.env-example, *.env.example"
+    return 1
+  fi
+
+  log "Found ${#examples[@]} example(s)"
+  echo
+
+  local dst ok_n=0 fail_n=0
+  for f in "${examples[@]}"; do
+    # The .env sits next to its example, with the -example/.example suffix off.
+    dst="${f%-example}"; dst="${dst%.example}"
+    if env_refresh_one "$f" "$dst"; then ok_n=$((ok_n + 1)); else fail_n=$((fail_n + 1)); fi
+    echo
+  done
+
+  log "=== Env-refresh: $ok_n file(s) rebuilt, $fail_n failed ==="
+  log "Values were carried over as written; review the new keys before deploying."
+  [[ "$fail_n" -gt 0 ]] && return 1
+  return 0
+}
+
 checkout_only() {
   log "=== CHECKOUT of '$PROJECT' ($MODE) ==="
 
@@ -2543,6 +2710,14 @@ if [[ "$ACTION" == "checkout" ]]; then
   [[ "$DRY_RUN" == "yes" ]] && log "DRY RUN — no change will be made"
   checkout_only
   exit 0
+fi
+
+# --env-refresh rewrites files inside the checkout and deploys nothing, so it
+# runs here, before the deploy branches.
+if [[ "$ACTION" == "env-refresh" ]]; then
+  [[ "$DRY_RUN" == "yes" ]] && log "DRY RUN — no change will be made"
+  env_refresh
+  exit $?
 fi
 
 if [[ "$ACTION" == "rollback" ]]; then

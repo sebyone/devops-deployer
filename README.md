@@ -1,7 +1,7 @@
 # devops-deployer
 
 > **Sebyone S.r.l.** — <https://sebyone.it> · proprietary, © 2026 Sebyone S.r.l.
-> Version **3.5.0** · Author: Paolo Lo Giacco <p.logiacco@sebyone.it>
+> Version **3.6.2** · Author: Paolo Lo Giacco <p.logiacco@sebyone.it>
 
 Strumento di deploy parametrico per gli ambienti di **test, stage e locale**: un
 solo script bash pubblica molti progetti, prendendo il codice dalla loro
@@ -94,12 +94,14 @@ guida](docs/DEPLOYER.md#stack--profili-di-deploy-modalità-bare).
 
 > `.deps` inizia con un punto: `ls` non la mostra, serve `ls -a`.
 
-## Pubblicare
+## Prima pubblicazione
+
+Ogni passo verifica il precedente:
 
 ```bash
 cd /opt/deployer
 
-./deployer.sh --list                      # i progetti configurati
+./deployer.sh --list                      # lo strumento vede la config?
 sudo ./deployer.sh progetto --dry-run     # valida config e pre-flight, non cambia nulla
 sudo ./deployer.sh progetto --init        # primo checkout: clona e si ferma
 # → predisponi vhost nginx / unit systemd / .env
@@ -107,113 +109,136 @@ sudo ./deployer.sh progetto --no-db       # primo deploy, database intatto
 sudo ./deployer.sh progetto               # deploy completo
 ```
 
-I comandi che toccano il database si marcano `db:` nella config e possono stare
-in **set** distinti, eseguibili singolarmente:
+Il `--no-db` separato distingue «il codice non si costruisce / i permessi sono
+sbagliati» da «la migrazione fallisce».
+
+Una config può dichiarare due campi facoltativi:
 
 ```bash
-./deployer.sh progetto --list-db          # quali set dichiara la config
-sudo ./deployer.sh progetto               # solo il set "default"
-sudo ./deployer.sh progetto --no-db       # nessun set: solo codice e asset
-sudo ./deployer.sh progetto --db:seed     # solo il set "seed"
-sudo ./deployer.sh progetto --db:seed --db:fixtures   # due set
-```
-
-> I set con label sono **opt-in**: senza `--db:` gira solo `default`. Un seed non
-> parte a ogni deploy solo perché è dichiarato.
-
-Se il progetto versiona la propria config (in `tools/devops/.deps/`), allineala
-a quella in uso senza perdere i valori di questa macchina:
-
-```bash
-sudo ./deployer.sh progetto --import      # dal checkout già sul server
-```
-
-Se la repo espone **più progetti**, ciascuno con la propria `tools/devops` (anche
-nei sottoprogetti), importali tutti in un colpo:
-
-```bash
-sudo ./deployer.sh --import-all /opt/www/monorepo
-```
-
-Non pubblica: le config arrivano, poi decidi tu cosa pubblicare.
-
-L'import prende dal progetto i **passi** del deploy (`STACK`, `POST_INSTALL`,
-`VERIFY`, `CONF_REVISION`) e conserva ciò che descrive **questa macchina**:
-`TARGET_PATH`, `TARGET_USER`/`GROUP`, `REPO_SSH_KEY`, `NGINX_VHOST`, `SITE_URL`
-(in docker: `PROJECT_ROOT`, `ENV_FILE`, `DOCKER_NETWORK`). Tiene un `.bak` e
-lascia intatta la copia nel progetto.
-
-Per aggiornare **solo il codice**, senza build né migrazioni — es. per preparare
-una finestra di manutenzione:
-
-```bash
-sudo ./deployer.sh progetto --checkout    # porta l'albero alla punta di BRANCH
-sudo ./deployer.sh progetto --no-git      # poi pubblica quello che c'è su disco
-```
-
-`--init` clona solo se l'albero manca; `--checkout` aggiorna anche quello
-esistente. Nessuno dei due viene registrato nello storico.
-
-Se qualcosa va storto:
-
-```bash
-sudo ./deployer.sh progetto --history     # i deploy registrati
-sudo ./deployer.sh progetto --rollback    # torna al precedente
-```
-
-Aggiornare lo strumento — al termine verifica che le config siano ancora
-compatibili con la versione appena installata:
-
-```bash
-cd /opt/deployer && sudo ./deployer.sh --update
-./deployer.sh --check                     # la stessa verifica, da sola
-```
-
-Una config può dichiarare due campi facoltativi — la versione minima di
-`deployer.sh` che le serve (se manca è considerata compatibile) e la propria
-revisione, registrata nello storico:
-
-```bash
-MIN_DEPLOYER_VERSION="2.2.0"   # compatibilità con lo script
-CONF_REVISION="3"              # revisione di questo file
+MIN_DEPLOYER_VERSION="3.6.0"   # versione minima dello script che le serve
+CONF_REVISION="3"              # revisione di questo file, registrata nello storico
 ```
 
 ---
 
 ## Comandi
 
+Ogni comando con un esempio d'uso. `<progetto>` è il nome base della config in
+`.deps/`.
+
+### Pubblicare
+
+```bash
+sudo ./deployer.sh shareforces                 # deploy completo
+sudo ./deployer.sh shareforces --no-db         # solo codice: salta i comandi 'db:'
+sudo ./deployer.sh shareforces --db:seed       # dei 'db:', esegue solo il set "seed"
+sudo ./deployer.sh shareforces --dry-run       # stampa i passi, non cambia nulla
+sudo ./deployer.sh shareforces --no-git        # pubblica il codice già su disco
+sudo ./deployer.sh shareforces --bare          # forza .dep se esiste anche .ddep
+```
+
+> I set `db:` con label sono **opt-in**: senza `--db:` gira solo `default`. Un
+> seed non parte a ogni deploy solo perché è dichiarato nella config.
+
+In modalità docker (`.ddep`):
+
+```bash
+sudo ./deployer.sh altroprogetto               # build + up + POST_UP
+sudo ./deployer.sh altroprogetto --no-build    # riavvia senza ricostruire l'immagine
+sudo ./deployer.sh altroprogetto --docker      # forza .ddep se esiste anche .dep
+```
+
+### Preparare il codice, senza pubblicare
+
+```bash
+sudo ./deployer.sh shareforces --init          # primo checkout: clona e si ferma
+sudo ./deployer.sh shareforces --checkout      # aggiorna l'albero alla punta di BRANCH
+sudo ./deployer.sh shareforces --env-refresh   # ricostruisce gli .env dagli example
+```
+
+Nessuno dei tre esegue build, migrazioni o reload, e nessuno viene registrato
+nello storico. `--init` clona solo se l'albero manca; `--checkout` aggiorna
+anche quello esistente.
+
+`--env-refresh` ricostruisce ogni `.env` del checkout con la **struttura** del
+suo `.env.example` e i **valori** di quello esistente. Le chiavi non più previste
+vengono scartate, ma restano nel backup datato.
+
+### Tornare indietro
+
+```bash
+./deployer.sh shareforces --history            # i deploy registrati
+sudo ./deployer.sh shareforces --rollback      # torna al deploy precedente
+sudo ./deployer.sh shareforces --no-rollback   # su errore NON ripristina da solo
+```
+
+### Configurazioni
+
+```bash
+sudo ./deployer.sh --new                       # crea una config da zero (interattivo)
+sudo ./deployer.sh shareforces --import        # importa quella versionata nel progetto
+sudo ./deployer.sh --import-all /opt/www/mono  # tutte quelle che una repo espone
+./deployer.sh --list                           # i progetti configurati
+./deployer.sh shareforces --list-db            # i set 'db:' dichiarati dalla config
+```
+
+L'import prende dal progetto i **passi** del deploy (`STACK`, `POST_INSTALL`,
+`VERIFY`, `CONF_REVISION`) e conserva ciò che descrive **questa macchina**:
+`TARGET_PATH`, `TARGET_USER`/`GROUP`, `REPO_SSH_KEY`, `NGINX_VHOST`, `SITE_URL`
+(in docker: `PROJECT_ROOT`, `ENV_FILE`, `DOCKER_NETWORK`). La copia nel progetto
+resta intatta.
+
+Prima di sovrascrivere salva un backup con timestamp
+(`progetto.dep.2026-10-31T09-14-22.bak`) che **si accumula**, più un `.bak`
+semplice che punta all'ultima versione. `--import-all` non pubblica: le config
+arrivano, poi decidi tu cosa pubblicare.
+
+### Lo strumento
+
+```bash
+cd /opt/deployer && sudo ./deployer.sh --update  # aggiorna, poi verifica le config
+./deployer.sh --check                          # verifica le config, senza aggiornare
+./deployer.sh --help                            # riferimento completo
+./deployer.sh --version                         # stampa la versione
+```
+
+---
+
+## Riferimento
+
+### Comandi
+
 | Comando | Effetto |
 |---|---|
-| `./deployer.sh <progetto>` | Pubblica il progetto |
-| `./deployer.sh <progetto> --init` | **Primo checkout**: clona la repo e si ferma, senza eseguire nulla |
-| `./deployer.sh <progetto> --checkout` | **Aggiorna il codice e basta**: porta l'albero alla punta di `BRANCH`, non pubblica |
-| `./deployer.sh <progetto> --rollback` | Ripubblica il commit del **deploy precedente** |
-| `./deployer.sh <progetto> --history` | Deploy registrati e target di `--rollback` |
-| `./deployer.sh <progetto> --list-db` | Elenca i set `db:` dichiarati dalla config |
-| `./deployer.sh --new` | **Crea una configurazione** da zero, interattivo |
-| `./deployer.sh <progetto> --import` | **Importa** la config versionata nel progetto, conservando i valori di questa macchina |
-| `./deployer.sh --import-all <checkout>` | Importa **tutte** le config che una repo espone (monorepo multi-progetto) |
-| `./deployer.sh --list` | Progetti configurati, con la loro modalità |
-| `./deployer.sh --update` | Aggiorna lo script, poi verifica le config |
-| `./deployer.sh --check` | Verifica le config contro la versione installata |
-| `./deployer.sh --help`, `-h` | Riferimento completo |
-| `./deployer.sh --version`, `-v` | Stampa la versione |
+| `<progetto>` | Pubblica il progetto |
+| `<progetto> --init` | **Primo checkout**: clona la repo e si ferma, senza eseguire nulla |
+| `<progetto> --checkout` | **Aggiorna il codice e basta**: porta l'albero alla punta di `BRANCH` |
+| `<progetto> --env-refresh` | **Ricostruisce gli `.env`** dai rispettivi example, conservando i valori in uso |
+| `<progetto> --rollback` | Ripubblica il commit del **deploy precedente** |
+| `<progetto> --history` | Deploy registrati e target di `--rollback` |
+| `<progetto> --list-db` | Elenca i set `db:` dichiarati dalla config |
+| `<progetto> --import` | **Importa** la config versionata nel progetto, conservando i valori di questa macchina |
+| `--new` | **Crea una configurazione** da zero, interattivo |
+| `--import-all <checkout>` | Importa **tutte** le config che una repo espone (monorepo) |
+| `--list` | Progetti configurati, con la loro modalità |
+| `--update` | Aggiorna lo script, poi verifica le config |
+| `--check` | Verifica le config contro la versione installata |
+| `--help`, `-h` | Riferimento completo |
+| `--version`, `-v` | Stampa la versione |
 
-## Opzioni
+### Opzioni di deploy
+
+Si combinano e stanno in qualunque posizione.
 
 | Opzione | Modalità | Effetto |
 |---|---|---|
 | `--bare` / `--docker` | entrambe | Forza `.dep` / `.ddep`: serve se esistono **entrambi** per lo stesso nome |
 | `--no-db` | entrambe | Solo codice: salta i comandi marcati `db:` (migrazioni, seed) |
 | `--db:<label>` | entrambe | Esegue **solo** i set `db:` indicati; ripetibile. **Senza questa flag gira solo il set `default`**: i set con label sono opt-in |
-| `--list-db` | entrambe | Elenca i set `db:` dichiarati dalla config |
 | `--no-git` | entrambe | Pubblica il codice già su disco, senza fetch |
 | `--no-rollback` | entrambe | In caso di errore lascia l'albero alla versione fallita |
 | `--dry-run` | entrambe | Stampa i passi senza cambiare nulla |
 | `--no-build` | docker | Riavvia i container senza ricostruire l'immagine |
-
-Le opzioni si combinano e stanno in qualunque posizione:
-`./deployer.sh progetto --no-db --dry-run`.
 
 > Se un progetto ha **sia** `<nome>.dep` **sia** `<nome>.ddep` la modalità è
 > ambigua: lo strumento si ferma finché non scegli con `--bare` o `--docker`.

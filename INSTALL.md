@@ -1,6 +1,6 @@
 # Installazione — Linux
 
-> **Sebyone S.r.l.** — <https://sebyone.it> · `deployer.sh` v3.5.0
+> **Sebyone S.r.l.** — <https://sebyone.it> · `deployer.sh` v3.6.2
 > © 2026 Sebyone S.r.l. — proprietary, all rights reserved.
 > Guida completa: **[docs/DEPLOYER.md](docs/DEPLOYER.md)** · versioni:
 > **[CHANGELOG.md](CHANGELOG.md)**
@@ -51,7 +51,7 @@ sudo wget -O deployer.sh \
   https://raw.githubusercontent.com/sebyone/devops-deployer/main/linux/debian/deployer.sh
 sudo chmod +x deployer.sh
 
-./deployer.sh --version    # deployer.sh v3.5.0 — Sebyone S.r.l.
+./deployer.sh --version    # deployer.sh v3.6.2 — Sebyone S.r.l.
 ./deployer.sh --list       # nessun progetto configurato: è corretto
 ```
 
@@ -152,6 +152,27 @@ sudo ./deployer.sh progetto --db:seed --db:fixtures   # due set
 > Se esistono sia `progetto.dep` sia `progetto.ddep`, scegli la modalità:
 > `sudo ./deployer.sh progetto --bare` oppure `--docker`.
 
+### Manutenzione corrente
+
+```bash
+# aggiorna solo il codice, senza build né migrazioni
+sudo ./deployer.sh progetto --checkout
+sudo ./deployer.sh progetto --no-git      # poi pubblica quello che c'è su disco
+
+# riallinea gli .env quando un .env.example guadagna una chiave
+sudo ./deployer.sh progetto --env-refresh
+
+# riporta in uso la config versionata nel progetto
+sudo ./deployer.sh progetto --import
+
+# una repo con più progetti: importa tutte le sue config in un colpo
+sudo ./deployer.sh --import-all /opt/www/monorepo
+```
+
+`--checkout` e `--env-refresh` non pubblicano nulla e non vengono registrati
+nello storico. `--import` / `--import-all` conservano i valori che descrivono
+questa macchina e salvano un backup datato prima di sovrascrivere.
+
 Cosa deve fornire il progetto (tool `postdeploy` / `testenv`, contratto, esempi):
 [Parte II della guida](docs/DEPLOYER.md#parte-ii--rendere-compatibile-un-progetto).
 Se il lavoro lo fa un agente AI, passagli **[AI-facing.md](AI-facing.md)**: lo
@@ -207,7 +228,7 @@ sudo DEPLOYER_UPDATE_URL="<raw-url-con-token>" ./deployer.sh --update
 > cd /opt/deployer
 > sudo wget -O deployer.sh \
 >   https://raw.githubusercontent.com/sebyone/devops-deployer/main/linux/debian/deployer.sh
-> sudo chmod +x deployer.sh && ./deployer.sh --version   # v3.5.0
+> sudo chmod +x deployer.sh && ./deployer.sh --version   # v3.6.2
 > sudo mv conf .deps
 > ./deployer.sh --list                                   # rielenca i progetti
 > ```

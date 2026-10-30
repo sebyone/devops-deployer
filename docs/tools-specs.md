@@ -1,6 +1,6 @@
 # Sviluppare `postdeploy` e `testenv`
 
-> **Sebyone S.r.l.** — <https://sebyone.it> · `deployer.sh` v3.5.0
+> **Sebyone S.r.l.** — <https://sebyone.it> · `deployer.sh` v3.6.2
 > © 2026 Sebyone S.r.l. — proprietary, all rights reserved.
 > Contratto e regole generali: [DEPLOYER.md, Parte II](DEPLOYER.md#parte-ii--rendere-compatibile-un-progetto)
 
@@ -28,8 +28,9 @@ qui si danno per acquisite.
 3. [`postdeploy`: sottocomandi](#3-postdeploy-sottocomandi)
 4. [`testenv`: cosa controllare](#4-testenv-cosa-controllare)
 5. [Specificità per stack](#5-specificità-per-stack)
-6. [Database: idempotenza](#6-database-idempotenza)
-7. [Checklist](#7-checklist)
+6. [Il file `.env` e il suo example](#6-il-file-env-e-il-suo-example)
+7. [Database: idempotenza](#7-database-idempotenza)
+8. [Checklist](#8-checklist)
 
 ---
 
@@ -356,7 +357,40 @@ HTTP_CHECK=( "http://127.0.0.1:8080/up" )
 
 ---
 
-## 6. Database: idempotenza
+## 6. Il file `.env` e il suo example
+
+Se l'app legge la configurazione da un `.env`, il progetto deve versionare un
+**`.env.example`** accanto — mai l'`.env` vero, che contiene segreti e va
+git-ignored.
+
+L'example non è solo documentazione: `deployer.sh --env-refresh` lo usa per
+ricostruire gli `.env` degli ambienti, con la **struttura** dell'example e i
+**valori** già in uso. Quindi:
+
+- **tienilo allineato**: una chiave che l'app richiede ma che manca nell'example
+  non verrà mai aggiunta agli ambienti;
+- **una chiave tolta dall'example viene scartata** dagli `.env` al refresh
+  successivo (resta nel backup datato): toglila solo quando l'app davvero non la
+  usa più;
+- **i commenti dell'example sopravvivono** al refresh, le righe dei vecchi `.env`
+  no: è lì che va scritto a cosa serve ogni chiave;
+- **i placeholder restano** per le chiavi nuove, quindi lascia un valore di
+  default sensato o un segnaposto evidente.
+
+```bash
+# Database — l'utente deve avere i permessi di CREATE
+DB_HOST=localhost
+DB_PASS=                      # da compilare, mai committare un valore vero
+NEW_FEATURE_FLAG=off          # default sicuro per un ambiente nuovo
+```
+
+`testenv` è il posto per verificare che le variabili obbligatorie ci siano **e
+non siano rimaste i placeholder** dell'example: un `.env` appena rigenerato
+passa i controlli di esistenza ma non quelli di contenuto.
+
+---
+
+## 7. Database: idempotenza
 
 Il deploy rigira a ogni pubblicazione: tutto ciò che sta in `POST_INSTALL` deve
 poter girare N volte senza danni.
@@ -413,7 +447,7 @@ Map<String,String> env() { return pass == null || pass.isEmpty() ? Map.of() : Ma
 
 ---
 
-## 7. Checklist
+## 8. Checklist
 
 Prima di considerare i tool finiti:
 
@@ -425,6 +459,8 @@ Prima di considerare i tool finiti:
 - [ ] Percorsi **relativi** alla root del progetto; la CWD è garantita.
 - [ ] Nessuna credenziale hardcoded; password solo via ambiente.
 - [ ] Esiste un sottocomando diagnostico che non tocca nulla (`config`).
+- [ ] Se l'app usa un `.env`: esiste un `.env.example` allineato e versionato,
+      e l'`.env` vero è git-ignored.
 - [ ] `psql` invocato con `-v ON_ERROR_STOP=1`.
 - [ ] Lo schema è interrogato, non presunto; il seeding è idempotente.
 - [ ] Il comando distruttivo **non** è nel flusso automatico.

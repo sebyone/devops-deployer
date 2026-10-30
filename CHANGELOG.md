@@ -15,6 +15,95 @@ sotto [Storico 1.x](#storico-1x--bare-deploysh).
 
 ## Versioni
 
+- **3.6.2** — README riorganizzato: un esempio d'uso per ogni comando e opzione.
+
+  Il README elencava i comandi in due tabelle, ma **nessuno aveva un esempio**
+  accanto: per sapere come si invoca un comando bisognava passare da `--help` o
+  dalla guida.
+
+  La sezione «Comandi» è ora un ricettario, raggruppato per intento —
+  *Pubblicare*, *Preparare il codice senza pubblicare*, *Tornare indietro*,
+  *Configurazioni*, *Lo strumento* — con un blocco shell per gruppo e una riga
+  di commento per comando. Le tabelle restano, spostate sotto «Riferimento».
+
+  Nel giro: la vecchia sezione «Pubblicare» ripeteva buona parte di quegli
+  esempi e diventa «Prima pubblicazione», con il solo flusso di avvio; le note
+  sostanziali (regola di fusione di `--import`, backup, set `db:` opt-in)
+  restano, spostate accanto all'esempio che le riguarda. Tolto anche un
+  `--list-db` che compariva sia fra i comandi sia fra le opzioni.
+
+  Verificato eseguendo: ogni flag citata negli esempi è riconosciuta dallo
+  script, e i comandi completabili in locale escono `0`.
+
+- **3.6.1** — documentazione completata per i comandi recenti. Nessuna modifica
+  al comportamento dello strumento.
+
+  Un controllo di copertura ha mostrato che i comandi aggiunti fra la 3.4.0 e la
+  3.6.0 erano documentati in `--help`, guida, README e changelog, ma **non**
+  negli altri documenti:
+
+  - **`INSTALL.md`** guadagna una sezione «Manutenzione corrente» con
+    `--checkout`, `--env-refresh`, `--import` e `--import-all`: prima si fermava
+    alla prima pubblicazione e all'aggiornamento dello strumento.
+  - **`AI-facing.md`** spiega i due comandi che riguardano ciò che l'agente
+    scrive nel progetto — `--import` (da cui la regola di alzare
+    `CONF_REVISION`) e `--env-refresh`.
+  - **`docs/tools-specs.md`** aggiunge la sezione «Il file `.env` e il suo
+    example»: l'example non è solo documentazione, è ciò da cui `--env-refresh`
+    ricostruisce gli `.env` degli ambienti. Da qui le regole su cosa succede a
+    una chiave tolta, ai commenti e ai placeholder, più una voce di checklist.
+
+- **3.6.0** — nuovo **`--env-refresh`**: ricostruisce gli `.env` dai loro example.
+
+  Quando un `.env.example` guadagna una chiave, quella chiave va aggiunta a mano
+  in ogni ambiente senza perdere i valori già in uso. Il comando ricostruisce
+  ciascun `.env` con la **struttura** del suo example (chiavi, ordine, commenti)
+  e i **valori** dell'`.env` esistente.
+
+  ```bash
+  ./deployer.sh <progetto> --env-refresh
+  ```
+
+  Tratta **tutti** gli example del checkout — `.env-example`, `.env.example`,
+  `*.env-example`, `*.env.example` — quindi un monorepo si sistema in un colpo
+  solo; ogni `.env` viene scritto accanto al suo example.
+
+  | La chiave è… | Esito |
+  |---|---|
+  | in **entrambi** | si conserva il **valore** esistente, verbatim |
+  | solo nell'**example** | si usa la riga dell'example (placeholder) |
+  | solo nel **`.env`** | **scartata**, ma nominata nell'output e conservata nel backup datato |
+
+  I file sono letti **riga per riga, mai con `source`**: un `.env` contiene
+  segreti e testo arbitrario, e sourcearlo significherebbe eseguirlo come root.
+  I valori sono copiati così come sono scritti — virgolette, spazi e un `#`
+  dentro il valore vengono preservati. Il risultato è scritto mode `600`.
+
+  Backup come per `--import` (datato + `.bak`), rispetta `--dry-run` ed è
+  **idempotente**. **Non fa parte del deploy** di proposito: riscriverebbe gli
+  `.env` a ogni pubblicazione anche quando non serve.
+
+- **3.5.1** — i backup di `--import` / `--import-all` non si sovrascrivono più.
+
+  Entrambi i comandi salvavano già la config sostituita in un `.bak`, ma quel
+  file veniva **sovrascritto dall'import successivo**: di una serie di import
+  sopravviveva solo l'ultima versione.
+
+  Ora il backup è **datato e si accumula**, e il `.bak` semplice resta comunque,
+  puntando alla più recente — così nulla che cerchi quel nome smette di
+  funzionare:
+
+  ```
+  progetto.dep                           la config in uso
+  progetto.dep.bak                       l'ultima versione sostituita
+  progetto.dep.2026-10-31T09-14-22.bak   una per ogni import
+  progetto.dep.2026-10-29T17-03-11.bak
+  ```
+
+  `--dry-run` continua a non scrivere nessun backup, perché non sovrascrive
+  nulla. Aggiunta la regola `.gitignore` per `linux/debian/.deps/*.bak`: le
+  regole `*.dep` / `*.ddep` non coprivano questi nomi.
+
 - **3.5.0** — nuovo **`--checkout`**: aggiorna il codice e si ferma.
 
   `--init` clona soltanto quando l'albero **manca**: su un checkout esistente

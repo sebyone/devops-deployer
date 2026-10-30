@@ -1,6 +1,6 @@
 # AI-facing.md — istruzioni per agenti AI
 
-> **Sebyone S.r.l.** — `deployer.sh` v3.5.0 · © 2026 Sebyone S.r.l.
+> **Sebyone S.r.l.** — `deployer.sh` v3.6.2 · © 2026 Sebyone S.r.l.
 > Riferimento umano: [docs/DEPLOYER.md](docs/DEPLOYER.md) · installazione:
 > [INSTALL.md](INSTALL.md)
 
@@ -321,6 +321,17 @@ sudo /opt/deployer/deployer.sh <progetto> --init  # clona e si ferma, non esegue
 sudo /opt/deployer/deployer.sh <progetto> --no-db # isola i problemi di codice
 sudo /opt/deployer/deployer.sh <progetto>         # deploy completo
 ```
+
+Due comandi che riguardano **ciò che scrivi nel progetto**:
+
+- Se versioni la config in `tools/devops/.deps/`, chi amministra il server la
+  porta in uso con `--import` (o `--import-all` per un monorepo): prende da lì i
+  **passi** e conserva i valori della macchina. Per questo **alza
+  `CONF_REVISION`** a ogni modifica.
+- Se il progetto ha un `.env.example`, `--env-refresh` ricostruisce gli `.env`
+  con la **struttura** dell'example e i **valori** esistenti. Tienilo aggiornato:
+  è il contratto di cosa l'app si aspetta nell'ambiente. Una chiave tolta
+  dall'example viene scartata dagli `.env`.
 
 ---
 

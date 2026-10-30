@@ -3,7 +3,7 @@
 > **Sebyone S.r.l.** — <https://sebyone.it>
 > Parametric deploy tool per ambienti di test/stage/locale — bare-metal
 > (nginx/systemd) e Docker Compose
-> Version **3.5.0** · Author: Paolo Lo Giacco <p.logiacco@sebyone.it>
+> Version **3.6.2** · Author: Paolo Lo Giacco <p.logiacco@sebyone.it>
 > © 2026 Sebyone S.r.l. — proprietary, all rights reserved.
 
 Un solo script pubblica quanti progetti vuoi, in due modalità, sugli ambienti di
@@ -51,15 +51,16 @@ Installazione: **[INSTALL.md](../INSTALL.md)** · versioni:
 2. [`--new` — creare una configurazione](#--new--creare-una-configurazione)
 3. [`--import` — importare la config dal progetto](#--import--importare-la-config-dal-progetto)
 4. [`--import-all` — monorepo con più progetti](#--import-all--monorepo-con-più-progetti)
-5. [`--checkout` — aggiornare il codice e basta](#--checkout--aggiornare-il-codice-e-basta)
-6. [`--init` — primo checkout locale](#--init--primo-checkout-locale)
-7. [Passi del deploy](#passi-del-deploy)
-8. [Rollback](#rollback)
-9. [`--update` — aggiornare lo strumento](#--update--aggiornare-lo-strumento)
-10. [File di configurazione](#file-di-configurazione)
-11. [`POST_INSTALL` / `POST_UP`, `VERIFY`, `HTTP_CHECK`, directory](#post_install--post_up--comandi-di-provisioning)
-12. [`STACK` — profili di deploy](#stack--profili-di-deploy-modalità-bare)
-13. [Note operative](#note-operative)
+5. [`--env-refresh` — ricostruire gli `.env`](#--env-refresh--ricostruire-gli-env-dagli-example)
+6. [`--checkout` — aggiornare il codice e basta](#--checkout--aggiornare-il-codice-e-basta)
+7. [`--init` — primo checkout locale](#--init--primo-checkout-locale)
+8. [Passi del deploy](#passi-del-deploy)
+9. [Rollback](#rollback)
+10. [`--update` — aggiornare lo strumento](#--update--aggiornare-lo-strumento)
+11. [File di configurazione](#file-di-configurazione)
+12. [`POST_INSTALL` / `POST_UP`, `VERIFY`, `HTTP_CHECK`, directory](#post_install--post_up--comandi-di-provisioning)
+13. [`STACK` — profili di deploy](#stack--profili-di-deploy-modalità-bare)
+14. [Note operative](#note-operative)
 
 **Parte II — Rendere compatibile un progetto**
 
@@ -91,6 +92,7 @@ Installazione: **[INSTALL.md](../INSTALL.md)** · versioni:
 |---|---|---|
 | `--init` | entrambe | **primo checkout locale e nient'altro**: clona la repo e si ferma (vedi [sotto](#--init--primo-checkout-locale)) |
 | `--checkout` | entrambe | **aggiorna il codice e basta**: porta l'albero alla punta di `BRANCH` ([sotto](#--checkout--aggiornare-il-codice-e-basta)) |
+| `--env-refresh` | entrambe | **ricostruisce gli `.env`** dai rispettivi example ([sotto](#--env-refresh--ricostruire-gli-env-dagli-example)) |
 | `--bare` | entrambe | forza `<progetto>.dep` (bare); serve solo se esistono entrambe le config |
 | `--docker` | entrambe | forza `<progetto>.ddep` (docker); mutuamente esclusiva con `--bare` |
 | `--no-db` | entrambe | **aggiornamento di solo codice**: salta i comandi marcati `db:` in `POST_INSTALL`/`POST_UP` (migrazioni, seed), lasciando il database intatto |
@@ -185,9 +187,27 @@ posizioni del controllo di disallineamento: `tools/devops/.deps/`,
 `tools/devops/deps/`, `tools/.deps/`, `tools/deps/`. Serve quindi che il progetto
 sia già clonato (`--init` o un deploy precedente).
 
-La versione precedente resta come `.bak`, e **la copia nel progetto non viene
-toccata**: è versionata col codice, ed è la fonte. Con `--dry-run` mostra cosa
-farebbe senza scrivere.
+**La copia nel progetto non viene toccata**: è versionata col codice, ed è la
+fonte. Con `--dry-run` mostra cosa farebbe senza scrivere.
+
+### Backup
+
+Prima di sovrascrivere, l'import salva la versione corrente in **due** copie:
+
+```
+progetto.dep                           la config in uso
+progetto.dep.bak                       l'ultima versione sostituita
+progetto.dep.2026-10-31T09-14-22.bak   una per ogni import
+progetto.dep.2026-10-29T17-03-11.bak
+```
+
+Quella con il **timestamp si accumula**, così una serie di import resta
+recuperabile: un solo `.bak` verrebbe sovrascritto dall'import successivo e
+sopravviverebbe soltanto l'ultima versione. Il `.bak` semplice resta comunque,
+puntando sempre alla più recente.
+
+Vale per `--import` e `--import-all` allo stesso modo. Con `--dry-run` non viene
+scritto nessun backup, perché non viene sovrascritto nulla.
 
 ---
 
@@ -253,6 +273,73 @@ farebbe vincere una in silenzio.
 
 Con `--dry-run` elenca cosa farebbe senza scrivere. Esce `1` se almeno un import
 fallisce, o se la repo non espone nessuna config.
+
+---
+
+## `--env-refresh` — ricostruire gli `.env` dagli example
+
+```bash
+./deployer.sh <progetto> --env-refresh
+```
+
+Quando un `.env.example` guadagna una chiave, quella chiave va aggiunta a mano
+in ogni ambiente — senza perdere i valori già in uso. Il comando ricostruisce
+ciascun `.env` con la **struttura** del suo example (chiavi, ordine, commenti) e
+i **valori** dell'`.env` esistente.
+
+Vengono trattati **tutti** gli example del checkout, quindi un monorepo si
+sistema in un colpo solo:
+
+```
+.env-example   .env.example   *.env-example   *.env.example
+```
+
+Ogni `.env` viene scritto accanto al suo example, senza il suffisso:
+
+```
+repo/.env.example          ->  repo/.env
+repo/backend/.env-example  ->  repo/backend/.env
+```
+
+### Cosa succede a ogni chiave
+
+| La chiave è… | Esito |
+|---|---|
+| in **entrambi** | si conserva il **valore** esistente, verbatim |
+| solo nell'**example** | si usa la riga dell'example (placeholder da compilare) |
+| solo nel **`.env`** | **scartata**: il file rispecchia l'example. La chiave viene nominata nell'output e resta nel backup datato |
+
+```
+  .env  <-  .env.example
+    4 value(s) carried over, 1 key(s) new (example's default)
+    2 key(s) no longer in the example, DROPPED: OLD_API_KEY LEGACY_MODE
+    They stay in the timestamped backup written below.
+    backup: .env.2026-10-31T09-14-22.bak (and .bak)
+    written (mode 600)
+```
+
+### Come legge i file
+
+I file vengono letti **riga per riga, mai con `source`**: un `.env` contiene
+segreti e testo arbitrario, e sourcearlo significherebbe eseguirlo come root. I
+valori sono copiati **così come sono scritti** — virgolette, spazi e un `#`
+dentro il valore vengono preservati:
+
+```bash
+APP_NAME="Mio Progetto"
+DB_PASS=s3cr3t#con-cancelletto
+```
+
+Un `.env` assente viene creato dall'example. Il risultato è scritto con mode
+`600`: contiene segreti.
+
+Backup come per `--import`: una copia datata che si accumula, più il `.bak`
+semplice. Con `--dry-run` riporta cosa farebbe senza scrivere, ed è
+**idempotente**: rilanciarlo senza che l'example sia cambiato non modifica nulla.
+
+> **Non fa parte del deploy**, di proposito: riscriverebbe gli `.env` a ogni
+> pubblicazione anche quando non serve. Lancialo quando un example cambia, poi
+> pubblica.
 
 ---
 
